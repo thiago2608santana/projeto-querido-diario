@@ -89,3 +89,34 @@ erDiagram
     EDICOES ||--o{ TRECHOS : contem
     TRECHOS ||--o{ VETORES : "tem confirmações"
 ```
+
+## `querido_diario.execucoes`
+
+Uma linha por operação `sync` ou `enviar-pdfs` iniciada após a instalação do histórico.
+
+| Coluna | Tipo | Aceita NULL? | Descrição |
+| --- | --- | --- | --- |
+| `id` | uuid | Não | Identificador gerado pela CLI antes do processamento. |
+| `operacao` | text | Não | Comando executado. |
+| `origem` | text | Não | Ponto de entrada informado pelo processo, `cli` ou `streamlit`. |
+| `parametros` | jsonb | Não | Recorte solicitado e opções, incluindo quantidade de entradas quando há manifesto. |
+| `iniciada_em` | timestamptz | Não | Horário de abertura no banco. |
+| `encerrada_em` | timestamptz | Sim | Horário em que o processo confirmou o encerramento. |
+| `estado` | text | Não | `aberta`, `concluida`, `com_falhas`, `falhou` ou `interrompida`. |
+| `resumo` | jsonb | Sim | Contadores disponíveis ao encerrar, inclusive em encerramentos parciais. |
+
+## `querido_diario.eventos_execucao`
+
+Uma execução pode gerar vários eventos para a mesma edição. Use `etapa = 'edicao'` e
+`resultado IN ('inserida', 'atualizada')` para localizar as gravações na tabela de edições.
+
+| Coluna | Tipo | Aceita NULL? | Descrição |
+| --- | --- | --- | --- |
+| `id` | bigint | Não | Identidade do evento usada para ordenar o histórico. |
+| `execucao_id` | uuid | Não | Chave estrangeira para `execucoes.id`. |
+| `registrado_em` | timestamptz | Não | Horário de registro no banco. |
+| `etapa` | text | Não | Etapa como listagem, validacao, original, TXT, Docling, coleta, postgres, edicao, configuracao ou storage. |
+| `resultado` | text | Não | inserida, atualizada, reutilizada, confirmado, retentativa ou falha. |
+| `edicao_id` | text | Sim | Chave calculada quando a edição já foi identificada. Permite registrar falhas anteriores à inserção, portanto não exige a existência da edição. |
+| `municipio_id` | text | Sim | Código IBGE quando conhecido no evento. Para envios avulsos, consulte a edição vinculada. |
+| `detalhe` | text | Sim | Motivo sanitizado quando disponível, como o código HTTP e a página de listagem. |

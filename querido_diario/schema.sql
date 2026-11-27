@@ -56,3 +56,28 @@ CREATE TABLE IF NOT EXISTS querido_diario.vetores (
     indexado_em timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (perfil, trecho_id)
 );
+
+CREATE TABLE IF NOT EXISTS querido_diario.execucoes (
+    id uuid PRIMARY KEY,
+    operacao text NOT NULL,
+    origem text NOT NULL,
+    parametros jsonb NOT NULL,
+    iniciada_em timestamptz NOT NULL DEFAULT clock_timestamp(),
+    encerrada_em timestamptz,
+    estado text NOT NULL DEFAULT 'aberta'
+        CHECK (estado IN ('aberta','concluida','com_falhas','falhou','interrompida')),
+    resumo jsonb
+);
+CREATE INDEX IF NOT EXISTS qd_execucoes_inicio ON querido_diario.execucoes (iniciada_em DESC);
+
+CREATE TABLE IF NOT EXISTS querido_diario.eventos_execucao (
+    id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    execucao_id uuid NOT NULL REFERENCES querido_diario.execucoes(id),
+    registrado_em timestamptz NOT NULL DEFAULT clock_timestamp(),
+    etapa text NOT NULL,
+    resultado text NOT NULL,
+    edicao_id text,
+    municipio_id text,
+    detalhe text
+);
+CREATE INDEX IF NOT EXISTS qd_eventos_execucao ON querido_diario.eventos_execucao (execucao_id, id);

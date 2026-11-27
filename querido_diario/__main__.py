@@ -3,19 +3,23 @@
 import argparse
 import json
 import logging
+import math
 import os
+import signal
 import sys
 from collections.abc import Callable, Iterable
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 from dotenv import load_dotenv
 
-from . import banco, coleta
+from . import banco, coleta, historico
 from .fonte import DEFAULT_API, ErroListagem, Fonte, carregar_manifesto, validar_edicao
 from .storage import StoragePDF, enviar_edicao, raiz_acervo
 from .tipos import Conexao, Registro, ResumoCobertura, ResumoColeta, ResumoEnvio
@@ -77,6 +81,8 @@ def argumentos() -> argparse.Namespace:
     envio.add_argument("--inicio", type=date.fromisoformat)
     envio.add_argument("--fim", type=date.fromisoformat)
     envio.add_argument("--maximo", type=inteiro(1, 100000), default=500)
+    hist = sub.add_parser("historico", help="Consultar as execuções e as edições processadas")
+    hist.add_argument("--id", type=UUID, help="Consultar os eventos de uma execução")
     index = sub.add_parser("indexar", help="Enviar ao Pinecone os trechos ainda pendentes")
     index.add_argument("--maximo", type=inteiro(1, 100000), default=500)
     busca = sub.add_parser("buscar", help="Retornar trechos, pontuação e citações em JSON")
@@ -103,7 +109,14 @@ def cobertura(args: argparse.Namespace) -> ResumoCobertura:
     """Consulta exclusivamente a fonte pública, sem depender do Neon."""
     if args.inicio > args.fim:
         raise ValueError("A data inicial deve ser igual ou anterior à final")
-    with httpx.Client(timeout=httpx.Timeout(15, connect=8)) as http:
+    mensagem = "QD_TIMEOUT_COBERTURA deve ser um número positivo e finito de segundos"
+    try:
+        timeout_leitura = float(os.getenv("QD_TIMEOUT_COBERTURA", "45"))
+    except ValueError as exc:
+        raise ValueError(mensagem) from exc
+    if not math.isfinite(timeout_leitura) or timeout_leitura <= 0:
+        raise ValueError(mensagem)
+    with httpx.Client(timeout=httpx.Timeout(15, connect=8, read=timeout_leitura)) as http:
         fonte = Fonte(http, os.getenv("QD_API_URL", DEFAULT_API), intervalo_api())
         resultados = [
             fonte.cobertura(codigo, args.inicio, args.fim)
@@ -128,39 +141,63 @@ def sync(db: Conexao, args: argparse.Namespace) -> ResumoColeta:
     inicio = args.inicio or fim - timedelta(days=args.dias - 1)
     if inicio > fim:
         raise ValueError("A data inicial deve ser igual ou anterior à final")
-    raiz = raiz_acervo()
-    storage = None if args.sem_storage else StoragePDF.do_ambiente()
-    hosts = os.getenv("QD_HOSTS_ARQUIVOS", "").split()
-    intervalo = intervalo_api()
-    converter = None
-    if args.docling:
-        from docling.document_converter import DocumentConverter
-
-        converter = DocumentConverter()
     resumo: ResumoColeta = {"edicoes": 0, "pdfs": 0, "textos": 0, "falhas": 0}
-    if storage:
-        resumo.update({"pdfs_no_storage": 0, "falhas_storage": 0})
-    if not args.manifesto:
+    if manifesto is None:
         resumo.update({"inicio": inicio, "fim": fim})
+    parametros = {
+        "municipios": list(dict.fromkeys(args.municipio or [])),
+        "inicio": inicio.isoformat() if manifesto is None else None,
+        "fim": fim.isoformat() if manifesto is None else None,
+        "registros_manifesto": len(manifesto) if manifesto is not None else None,
+        "docling": args.docling,
+        "sem_storage": args.sem_storage,
+    }
     banco.iniciar(db)
-    with httpx.Client(timeout=httpx.Timeout(45, connect=10), follow_redirects=False) as http:
-        fonte = Fonte(http, os.getenv("QD_API_URL", DEFAULT_API), intervalo, hosts)
-        if manifesto is not None:
-            _processar(db, fonte, raiz, manifesto, converter, resumo, storage)
-        else:
-            for codigo in dict.fromkeys(args.municipio):
-                try:
-                    LOG.info("Consultando município %s de %s a %s.", codigo, inicio, fim)
-                    rows = fonte.edicoes(codigo, inicio, fim, args.pagina)
-                    _processar(db, fonte, raiz, rows, converter, resumo, storage)
-                except ErroListagem as exc:
-                    LOG.error("Não foi possível listar as edições de %s.", exc)
-                    resumo["falhas"] += 1
-                except (httpx.HTTPError, KeyError, ValueError) as exc:
-                    LOG.error(
-                        "Não foi possível listar as edições de %s (%s).", codigo, type(exc).__name__
-                    )
-                    resumo["falhas"] += 1
+    with historico.registrar(db, "sync", parametros, resumo) as tarefa:
+        raiz = raiz_acervo()
+        storage = None if args.sem_storage else StoragePDF.do_ambiente()
+        hosts = os.getenv("QD_HOSTS_ARQUIVOS", "").split()
+        intervalo = intervalo_api()
+        converter = None
+        if args.docling:
+            tarefa.etapa = "Docling"
+            from docling.document_converter import DocumentConverter
+
+            converter = DocumentConverter()
+        if storage:
+            resumo.update({"pdfs_no_storage": 0, "falhas_storage": 0})
+        tarefa.etapa = "listagem"
+        with httpx.Client(timeout=httpx.Timeout(45, connect=10), follow_redirects=False) as http:
+            fonte = Fonte(
+                http,
+                os.getenv("QD_API_URL", DEFAULT_API),
+                intervalo,
+                hosts,
+                ao_repetir=tarefa.retentativa,
+            )
+            if manifesto is not None:
+                _processar(db, fonte, raiz, manifesto, converter, resumo, storage, tarefa)
+            else:
+                for codigo in dict.fromkeys(args.municipio):
+                    try:
+                        LOG.info("Consultando município %s de %s a %s.", codigo, inicio, fim)
+                        tarefa.municipio = codigo
+                        rows = fonte.edicoes(codigo, inicio, fim, args.pagina)
+                        _processar(db, fonte, raiz, rows, converter, resumo, storage, tarefa)
+                    except ErroListagem as exc:
+                        LOG.error("Não foi possível listar as edições de %s.", exc)
+                        resumo["falhas"] += 1
+                        tarefa.evento("listagem", "falha", municipio=codigo, detalhe=str(exc))
+                    except (httpx.HTTPError, KeyError, ValueError) as exc:
+                        LOG.error(
+                            "Não foi possível listar as edições de %s (%s).",
+                            codigo,
+                            type(exc).__name__,
+                        )
+                        resumo["falhas"] += 1
+                        tarefa.evento(
+                            "listagem", "falha", municipio=codigo, detalhe=type(exc).__name__
+                        )
     return resumo
 
 
@@ -172,20 +209,32 @@ def _processar(
     converter: "DocumentConverter | None",
     resumo: ResumoColeta,
     storage: StoragePDF | None,
+    tarefa: historico.Execucao,
 ) -> None:
     """Isola falhas por edição e soma apenas etapas concluídas no resumo."""
-    for valor in rows:
+    for posicao, valor in enumerate(rows, 1):
+        chave, codigo = None, None
+        etapa = "validacao"
         try:
             row = validar_edicao(valor)
             chave = coleta.chave_edicao(row)
+            codigo = str(row["territory_id"])
+            tarefa.edicao = chave
+            tarefa.municipio = codigo
+            etapa = "coleta"
             with banco.exclusivo(db, "edicao:" + chave):
                 result = coleta.coletar_edicao(db, fonte, raiz, row, converter)
+                tarefa.evento("edicao", result["acao"], chave, codigo)
+                for falha in result["falhas"]:
+                    nome, _, detalhe = falha.partition(": ")
+                    tarefa.evento(nome, "falha", chave, codigo, detalhe or None)
             resumo["edicoes"] += 1
             resumo["pdfs"] += result["pdf"]
             resumo["textos"] += result["texto"]
             falha_storage = False
             if storage and result["pdf"]:
-                enviado = enviar_edicao(db, storage, raiz, chave)
+                etapa = "storage"
+                enviado = _enviar_auditado(db, storage, raiz, chave, tarefa, codigo)
                 resumo["pdfs_no_storage"] += enviado
                 falha_storage = not enviado
                 resumo["falhas_storage"] += falha_storage
@@ -196,40 +245,71 @@ def _processar(
                 row["date"],
                 resumo["edicoes"],
             )
-        except (KeyError, TypeError, ValueError, RuntimeError, OSError) as exc:
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError, psycopg.Error) as exc:
+            if isinstance(exc, psycopg.Error) and etapa == "coleta":
+                etapa = "postgres"
+            tarefa.etapa = etapa
+            tarefa.evento(etapa, "falha", chave, codigo, f"Item {posicao}: {type(exc).__name__}")
             LOG.error("Uma edição não pôde ser processada (%s).", type(exc).__name__)
             resumo["falhas"] += 1
+        finally:
+            tarefa.edicao = None
+            tarefa.etapa = "listagem"
+
+
+def _enviar_auditado(
+    db: Conexao,
+    storage: StoragePDF,
+    raiz: Path,
+    chave: str,
+    tarefa: historico.Execucao,
+    municipio_id: str | None = None,
+) -> bool:
+    """Confirma a referência e o evento de storage na mesma transação."""
+    with db.transaction():
+        enviado = enviar_edicao(db, storage, raiz, chave)
+        tarefa.evento("storage", "confirmado" if enviado else "falha", chave, municipio_id)
+    return enviado
 
 
 def enviar_pdfs(db: Conexao, args: argparse.Namespace) -> ResumoEnvio:
     """Envia PDFs já coletados, sem depender da API de listagem do Querido Diário."""
     if args.inicio and args.fim and args.inicio > args.fim:
         raise ValueError("A data inicial deve ser igual ou anterior à final")
-    storage = StoragePDF.do_ambiente(obrigatorio=True)
-    if storage is None:
-        raise ValueError("Configure o Object Storage para enviar PDFs")
+    parametros = {
+        "municipio": args.municipio,
+        "inicio": str(args.inicio) if args.inicio else None,
+        "fim": str(args.fim) if args.fim else None,
+        "maximo": args.maximo,
+    }
+    resumo: ResumoEnvio = {"pdfs_no_storage": 0, "falhas": 0}
     banco.iniciar(db)
-    recorte = banco.filtros(args.municipio, args.inicio, args.fim)
-    raiz = raiz_acervo()
-    resumo: ResumoEnvio = {"bucket": storage.bucket, "pdfs_no_storage": 0, "falhas": 0}
-    cursor = ""
-    for _ in range(0, args.maximo, 100):
-        processados = resumo["pdfs_no_storage"] + resumo["falhas"]
-        lote = banco.pdfs_pendentes(
-            db, *storage.destino, recorte, cursor, min(100, args.maximo - processados)
-        )
-        if not lote:
-            break
-        for row in lote:
-            cursor = row["id"]
-            enviado = enviar_edicao(db, storage, raiz, cursor)
-            resumo["pdfs_no_storage"] += enviado
-            resumo["falhas"] += not enviado
-            LOG.info(
-                "Envio de PDFs: %s confirmados, %s falhas.",
-                resumo["pdfs_no_storage"],
-                resumo["falhas"],
+    with historico.registrar(db, "enviar-pdfs", parametros, resumo) as tarefa:
+        storage = StoragePDF.do_ambiente(obrigatorio=True)
+        if storage is None:
+            raise ValueError("Configure o Object Storage para enviar PDFs")
+        recorte = banco.filtros(args.municipio, args.inicio, args.fim)
+        raiz = raiz_acervo()
+        resumo["bucket"] = storage.bucket
+        tarefa.etapa = "storage"
+        cursor = ""
+        for _ in range(0, args.maximo, 100):
+            processados = resumo["pdfs_no_storage"] + resumo["falhas"]
+            lote = banco.pdfs_pendentes(
+                db, *storage.destino, recorte, cursor, min(100, args.maximo - processados)
             )
+            if not lote:
+                break
+            for row in lote:
+                cursor = row["id"]
+                enviado = _enviar_auditado(db, storage, raiz, cursor, tarefa)
+                resumo["pdfs_no_storage"] += enviado
+                resumo["falhas"] += not enviado
+                LOG.info(
+                    "Envio de PDFs: %s confirmados, %s falhas.",
+                    resumo["pdfs_no_storage"],
+                    resumo["falhas"],
+                )
     return resumo
 
 
@@ -261,6 +341,16 @@ def main() -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
     LOG.setLevel(nivel)
     resultado: object
+
+    def interromper(sinal: int, quadro: FrameType | None) -> None:
+        """Permite encerrar o histórico quando o painel envia SIGTERM."""
+        raise KeyboardInterrupt
+
+    anterior = (
+        signal.signal(signal.SIGTERM, interromper)
+        if args.comando in ("sync", "enviar-pdfs")
+        else None
+    )
     try:
         if args.comando == "cobertura":
             resultado = cobertura(args)
@@ -273,6 +363,8 @@ def main() -> int:
                     resultado = sync(db, args)
                 elif args.comando == "enviar-pdfs":
                     resultado = enviar_pdfs(db, args)
+                elif args.comando == "historico":
+                    resultado = historico.consultar(db, args.id)
                 elif args.comando == "indexar":
                     resultado = {"indexados": BuscaVetorial().indexar(db, args.maximo)}
                 elif args.comando == "buscar":
@@ -284,6 +376,9 @@ def main() -> int:
         print(json.dumps(resultado, default=str, ensure_ascii=False, indent=2))
         falhas = resultado.get("falhas", 0) if isinstance(resultado, dict) else 0
         return int(bool(falhas) or resultado is None)
+    except KeyboardInterrupt:
+        LOG.warning("Execução interrompida.")
+        return 130
     except psycopg.Error as exc:
         LOG.error(
             "Falha no Postgres (%s). Confira DATABASE_URL, permissões e se o esquema foi criado.",
@@ -300,6 +395,10 @@ def main() -> int:
             type(exc).__name__,
         )
         return 1
+
+    finally:
+        if anterior is not None:
+            signal.signal(signal.SIGTERM, anterior)
 
 
 if __name__ == "__main__":

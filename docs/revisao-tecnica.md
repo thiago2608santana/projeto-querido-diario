@@ -73,4 +73,4 @@ Limitações operacionais que continuam relevantes:
 - A segmentação normaliza espaços e usa caracteres, não tokens nem páginas.
   Para texto integral fiel, utilize o TXT arquivado; para evidência visual,
   consulte o PDF original.
-- O painel permanece local e sem autenticação; seu histórico é temporário.
+- O painel permanece local e sem autenticação; o log textual é temporário. O histórico de coletas e envios agora é persistido no Neon.

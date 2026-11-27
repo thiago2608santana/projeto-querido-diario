@@ -144,6 +144,7 @@ class Fonte:
         base: str,
         interval: float,
         extra_hosts: Iterable[str] = (),
+        ao_repetir: Callable[[str, str], None] | None = None,
     ) -> None:
         """Valida a origem HTTPS e recebe um cliente cuja vida útil é do chamador."""
         host = urlsplit(base).hostname
@@ -152,6 +153,7 @@ class Fonte:
         _validate_url(base, {host})
         if urlsplit(base).query or urlsplit(base).fragment:
             raise ValueError("A origem da API não deve conter parâmetros ou fragmentos")
+        self.ao_repetir = ao_repetir
         self.client = client
         self.base = base.rstrip("/")
         self.interval = interval
@@ -176,10 +178,20 @@ class Fonte:
             response.close()
         raise ValueError("Número excessivo de redirecionamentos")
 
-    def consumir[T](self, url: str, hosts: set[str], consume: Callable[[httpx.Response], T]) -> T:
+    def consumir[T](
+        self,
+        url: str,
+        hosts: set[str],
+        consume: Callable[[httpx.Response], T],
+        *,
+        etapa: str = "http",
+        contexto: str = "",
+    ) -> T:
         """Repete falhas transitórias, inclusive quando a conexão cai no download.
 
         Args:
+            etapa: Nome da operação para registrar retentativas.
+            contexto: Recorte público da página, sem URLs nem credenciais.
             url: Origem HTTPS da resposta.
             hosts: Hosts autorizados, inclusive nos redirecionamentos.
             consume: Função que consome a resposta antes de seu fechamento;
@@ -213,6 +225,8 @@ class Fonte:
                 if attempt == 3:
                     raise
             LOG.warning("Falha transitória (%s). Nova tentativa em %ss.", motivo, delay)
+            if self.ao_repetir:
+                self.ao_repetir(etapa, f"{contexto} {motivo}, tentativa {attempt + 1}".strip())
             time.sleep(delay)
         raise RuntimeError("Tentativas HTTP esgotadas")
 
@@ -230,7 +244,9 @@ class Fonte:
             return json.loads(conteudo)
 
         try:
-            data = self.consumir(url, self.api_hosts, read_page)
+            data = self.consumir(
+                url, self.api_hosts, read_page, etapa="listagem", contexto=contexto
+            )
         except httpx.HTTPError as exc:
             raise ErroListagem(f"{contexto}: {motivo_http(exc)}") from exc
         except ValueError as exc:
@@ -368,7 +384,7 @@ class Fonte:
                 raise ValueError("A origem retornou apenas parte do arquivo")
             return arquivar(raiz, response.iter_bytes(), texto=texto)
 
-        return self.consumir(url, self.file_hosts, save)
+        return self.consumir(url, self.file_hosts, save, etapa="TXT" if texto else "original")
 
 
 def arquivar(raiz: Path, blocos: Iterable[bytes], *, texto: bool) -> Arquivo:

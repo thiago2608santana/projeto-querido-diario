@@ -23,6 +23,8 @@
 
 - Mantenha a lista local das 27 capitais e seus códigos IBGE em `querido_diario/capitais.py`. O painel combina a seleção com os códigos manuais, remove duplicatas e usa a mesma lista de municípios para verificar cobertura ou iniciar a coleta. Nos resultados de cobertura, mostre o nome e a UF das capitais junto ao código IBGE.
 
+- Mantenha o envio por Enter desativado. Registre coletas e envios em `execucoes` e `eventos_execucao`; confirme o evento de edição na mesma transação dos dados. A cobertura continua independente do Neon.
+
 ## Validação
 
 - Testes locais: `uv run --locked python -m unittest discover -s tests -v`.

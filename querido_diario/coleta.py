@@ -112,7 +112,7 @@ def _baixar(
             "%s indisponível (%s).", "TXT" if texto else "Original", status or type(exc).__name__
         )
         if status not in (404, 410):
-            erros.append("TXT" if texto else "original")
+            erros.append(f"{'TXT' if texto else 'original'}: {status or type(exc).__name__}")
         return None
 
 
@@ -217,9 +217,11 @@ def coletar_edicao(
         texto_caminho=texto.caminho if texto else anterior.get("texto_caminho"),
         texto_origem=origem,
     )
-    if novos is not None or any(anterior.get(k) != v for k, v in registro.items()):
+    gravar = novos is not None or any(anterior.get(k) != v for k, v in registro.items())
+    if gravar:
         banco.salvar(db, registro, novos)
     return {
+        "acao": ("inserida" if not anterior else "atualizada") if gravar else "reutilizada",
         "pdf": bool(original and original.tipo == "application/pdf"),
         "texto": bool(texto),
         "falhas": erros,

@@ -56,7 +56,7 @@ class Execucao:
                     cwd=ROOT,
                     stdout=saida,
                     stderr=log,
-                    env={**os.environ, "QD_LOG_LEVEL": "INFO"},
+                    env={**os.environ, "QD_LOG_LEVEL": "INFO", "QD_ORIGEM_EXECUCAO": "streamlit"},
                 )
             self.titulo = titulo
             self.cancelada = False
@@ -124,7 +124,7 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
     """Oferece coleta por municípios e datas ou por manifesto JSON."""
     origem = st.radio("Origem", ["Municípios e período", "Manifesto JSON"], horizontal=True)
     hoje = datetime.now(DATE_ZONE).date()
-    with st.form("coleta"):
+    with st.form("coleta", enter_to_submit=False):
         if origem == "Municípios e período":
             capitais = st.multiselect(
                 "Capitais",
@@ -190,7 +190,7 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
 def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
     """Permite reenviar os PDFs locais pendentes sem consultar a API de listagem."""
     st.write("Envie os PDFs já coletados que ainda aguardam uma cópia no bucket.")
-    with st.form("envio"):
+    with st.form("envio", enter_to_submit=False):
         municipio = st.text_input("Código IBGE (opcional)", placeholder="Ex.: 5208707")
         esquerda, direita = st.columns(2)
         inicio = esquerda.date_input("Data inicial (opcional)", value=None, format="DD/MM/YYYY")
@@ -226,9 +226,25 @@ def interface() -> None:
         executando = bool(estado_atual and estado_atual[1] is None)
         if estado and estado[1] is None and not executando:
             st.rerun()
-        acao = st.radio("Operação", ["Coletar edições", "Enviar PDFs pendentes"], horizontal=True)
+        acao = st.radio(
+            "Operação", ["Coletar edições", "Enviar PDFs pendentes", "Histórico"], horizontal=True
+        )
         if acao == "Coletar edições":
             coleta(painel, executando)
+        elif acao == "Histórico":
+            with st.form("historico", enter_to_submit=False):
+                alvo = st.text_input("ID da execução (deixe vazio para listar as 50 mais recentes)")
+                consultar = st.form_submit_button("Consultar histórico", disabled=executando)
+            if consultar:
+                try:
+                    painel.iniciar(
+                        "Histórico de execuções",
+                        ["historico", *(["--id", alvo.strip()] if alvo.strip() else [])],
+                    )
+                except (OSError, ValueError) as exc:
+                    st.error(str(exc))
+                else:
+                    st.rerun()
         else:
             enviar_pdfs(painel, executando)
         if not estado_atual:
@@ -249,6 +265,16 @@ def interface() -> None:
             st.warning("Execução concluída com falhas. Consulte o registro abaixo.")
         else:
             st.error("A execução falhou antes de gerar um resumo.")
+        if identificador := resumo.get("execucao_id"):
+            st.text(f"ID da execução: {identificador}")
+        if "execucoes" in resumo:
+            if resumo["execucoes"]:
+                st.dataframe(resumo["execucoes"], hide_index=True)
+            else:
+                st.info("Nenhuma execução registrada.")
+        if "execucao" in resumo:
+            st.json(resumo["execucao"], expanded=True)
+            st.dataframe(resumo["eventos"], hide_index=True)
         if "cobertura" in resumo:
             inicio = resumo["inicio"]
             st.caption(

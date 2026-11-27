@@ -67,6 +67,11 @@ executar a CLI quando esse ambiente existe.
   Uma consulta válida com zero registros é exibida separadamente de erros HTTP
   ou de conexão. A consulta usa apenas a API pública e não grava no Neon.
   A data reflete o acervo da fonte, que pode estar defasado em relação à prefeitura.
+  O timeout de leitura da cobertura é de **45 segundos** por padrão. Para ajustar,
+  defina `QD_TIMEOUT_COBERTURA=45` no `.env`, com um número positivo de segundos.
+  A configuração vale para o painel e para a CLI. Cada consulta pode fazer até
+  quatro tentativas, portanto o tempo total pode exceder esse valor. Timeouts
+  continuam sendo apresentados como falhas de consulta.
   Pela CLI: `uv run --locked python -m querido_diario cobertura --municipio 3550308 --inicio 2026-11-01 --fim 2026-11-14`.
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
@@ -74,10 +79,35 @@ executar a CLI quando esse ambiente existe.
   **Interromper execução** para parar a tarefa. Os dados confirmados continuam
   disponíveis, e você pode repetir a operação para retomar o trabalho.
 
+Pressione **Iniciar coleta** para gravar edições. Enter nos campos do formulário
+mantém os valores em edição. Em **Histórico**, clique em **Consultar histórico**
+para listar as últimas 50 execuções ou informe o ID para ver os diários, links e
+falhas daquela execução. Pela CLI:
+
+```sh
+uv run --locked python -m querido_diario historico
+uv run --locked python -m querido_diario historico --id UUID_DA_EXECUCAO
+```
+
+O histórico no Neon cobre coletas por período e manifesto, além do envio de PDFs
+pendentes, pelo painel e pelo terminal. A cobertura continua consultando apenas
+a API. O registro começa após validar os argumentos/manifesto, conectar ao banco
+e preparar o esquema. As tabelas são criadas por `init`, `sync` ou `enviar-pdfs`.
+Edições antigas passam a aparecer no histórico quando forem processadas novamente.
+
+Cada evento de edição distingue **inserida**, **atualizada** e **reutilizada**.
+O upload tem evento próprio: se ele falhar, a edição já confirmada continua
+associada à coleta. Uma **retentativa** identifica a etapa e o erro transitório
+mesmo quando a operação termina com sucesso. Uma **falha** identifica uma etapa
+que não concluiu. Use os eventos para acompanhar uma execução aberta. O resumo
+com os contadores é gravado ao encerrar. Interromper pelo painel ou com Ctrl+C
+marca o encerramento quando o banco está acessível. Uma queda abrupta do processo
+ou do banco pode deixar a execução **aberta**, com os eventos já confirmados.
+
 O painel é local, sem autenticação, e executa uma tarefa de cada vez por
 servidor Streamlit. Deixe o servidor aberto durante a execução. O painel
-mantém apenas a última execução, em arquivos temporários, sem histórico
-persistente. A busca e a indexação no Pinecone continuam disponíveis na CLI.
+mantém o log textual da última tarefa em arquivos temporários. As execuções de
+coleta e envio podem ser consultadas no histórico do Neon. A busca e a indexação no Pinecone continuam disponíveis na CLI.
 
 ## Coletar edições
 
@@ -251,6 +281,57 @@ bloco processado. A citação é conferida no texto com espaços normalizados.
 Isso ajuda a localizar a evidência, mas a relação entre a descrição e a
 passagem ainda precisa de revisão humana quando a precisão é crítica.
 Atos partidos na fronteira entre blocos podem perder contexto.
+
+## Extração de atos de licitação no notebook
+
+`tools/extrair_atos.py` extrai campos estruturados do TXT integral de uma edição
+com GPT, sem gravar no Neon. Execute o notebook com a raiz do projeto no
+`sys.path` e carregue o `.env` antes da chamada:
+
+```python
+from dotenv import load_dotenv
+from tools.extrair_atos import ErroExtracao, extrair_atos
+
+load_dotenv(raiz / ".env")
+try:
+    resultado = extrair_atos(conteudo, modelo="gpt-4.1-mini")
+except ErroExtracao as erro:
+    # Uma falha da API interrompe novas chamadas e preserva o progresso.
+    resultado = erro.resultado_parcial
+    print(erro)
+
+print(resultado.status, resultado.blocos_processados, "/", resultado.blocos)
+dados = resultado.model_dump(mode="json")
+atos = dados["atos"]
+pendencias = dados["falhas"]
+```
+
+O módulo divide o texto em blocos de até 12.000 caracteres, com sobreposição
+de 1.000 por padrão, e valida as citações no texto original. Cada ato validado
+inclui os offsets `inicio` e `fim` (fim exclusivo) e o número do bloco, contado
+a partir de 1. Duplicatas exatas da mesma passagem são removidas.
+
+Uma rejeição de evidência não interrompe os próximos atos ou blocos. O resultado
+fica com `status="incompleta"` e mantém somente os atos validados em `atos`.
+`falhas` distingue `evidencia_vazia`, `evidencia_ausente`, `evidencia_ambigua` e
+`campo_sem_correspondencia`; cada registro preserva o `candidato` rejeitado,
+sua evidência, os limites do bloco e, quando aplicável, o nome do campo inválido.
+Esses candidatos precisam de revisão e não devem ser tratados como atos validados.
+
+Respostas truncadas/recusadas (`resposta_incompleta`) ou fora do esquema
+(`resposta_invalida`) são registradas e o processamento segue para o próximo
+bloco. Não há aproveitamento de JSON truncado. Falhas da API/SDK após suas
+retentativas interrompem novas chamadas com `ErroExtracao`; seu atributo
+`resultado_parcial` contém os atos e diagnósticos, incluindo `erro_api`.
+`blocos_processados` conta respostas recebidas e inspecionadas, mesmo inválidas;
+`blocos` é o total planejado. Reexecutar a função reprocessa toda a edição e pode
+gerar novas cobranças; não há retomada automática nem persistência de resultados.
+
+Sempre confira `status` e `falhas` antes de interpretar uma lista vazia como
+ausência de licitações. `completa` indica ausência de falhas técnicas detectadas,
+não garante que o modelo encontrou todos os atos nem que os classificou
+corretamente. A conferência aceita diferenças de espaços/quebras de linha,
+mas não paráfrases. Atos cortados nas fronteiras ainda podem perder contexto.
 
 ## Tabelas e código
 

@@ -6,7 +6,7 @@ específicos. As anotações não substituem a validação dos dados de entrada.
 """
 
 from datetime import date
-from typing import Any, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from psycopg import Connection
 
@@ -50,6 +50,7 @@ class Cobertura(TypedDict):
 class ResultadoColeta(TypedDict):
     """Disponibilidade local e nomes das etapas que falharam em uma edição."""
 
+    acao: Literal["inserida", "atualizada", "reutilizada"]
     pdf: bool
     texto: bool
     falhas: list[str]
@@ -58,6 +59,7 @@ class ResultadoColeta(TypedDict):
 class ResumoColeta(TypedDict):
     """Contadores da execução, com período e storage quando aplicáveis."""
 
+    execucao_id: NotRequired[str]
     edicoes: int
     pdfs: int
     textos: int
@@ -71,7 +73,8 @@ class ResumoColeta(TypedDict):
 class ResumoEnvio(TypedDict):
     """Destino e contadores do envio independente de PDFs."""
 
-    bucket: str
+    execucao_id: NotRequired[str]
+    bucket: NotRequired[str]
     pdfs_no_storage: int
     falhas: int
 

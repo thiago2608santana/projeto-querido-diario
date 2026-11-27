@@ -8,6 +8,7 @@ dependencies = [
     "boto3>=1.44.1",
     "docling",
     "httpx",
+    "ipywidgets>=8.1.9",
     "ollama",
     "openai",
     "pinecone",

@@ -75,11 +75,11 @@ class ColetaTest(unittest.TestCase):
             patch("querido_diario.banco.exclusivo", return_value=nullcontext()),
             patch(
                 "querido_diario.coleta.coletar_edicao",
-                return_value={"pdf": False, "texto": True, "falhas": []},
+                return_value={"acao": "inserida", "pdf": False, "texto": True, "falhas": []},
             ) as coletar,
             self.assertLogs("querido_diario", level="ERROR"),
         ):
-            _processar(Mock(), Mock(), Path("."), [None, valida], None, resumo, None)
+            _processar(Mock(), Mock(), Path("."), [None, valida], None, resumo, None, Mock())
         coletar.assert_called_once()
         self.assertEqual(resumo, {"edicoes": 1, "pdfs": 0, "textos": 1, "falhas": 1})
 
@@ -107,7 +107,8 @@ class ColetaTest(unittest.TestCase):
                 fonte.reset_mock()
                 db.execute.return_value.fetchone.return_value = registro
                 self.assertEqual(
-                    coletar_edicao(db, fonte, raiz, row), {"pdf": True, "texto": True, "falhas": []}
+                    coletar_edicao(db, fonte, raiz, row),
+                    {"acao": "reutilizada", "pdf": True, "texto": True, "falhas": []},
                 )
                 salvar.assert_not_called()
                 fonte.baixar.assert_not_called()
