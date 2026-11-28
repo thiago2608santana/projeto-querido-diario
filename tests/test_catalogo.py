@@ -1,0 +1,91 @@
+"""Valida a seleção de diários e a leitura de PDFs sem usar serviços externos."""
+
+import hashlib
+import unittest
+from contextlib import nullcontext
+from datetime import date
+from io import BytesIO
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from streamlit.testing.v1 import AppTest
+
+from querido_diario.storage import StoragePDF, copia_confirmada
+from querido_diario.tipos import Registro
+
+
+def edicao() -> Registro:
+    """Cria uma edição com referência confirmada ao PDF de teste."""
+    checksum = hashlib.sha256(b"%PDF-teste").hexdigest()
+    return dict(
+        id="a" * 64,
+        municipio="Vitória",
+        municipio_id="3205309",
+        uf="ES",
+        numero="1",
+        publicada_em=date(2026, 11, 27),
+        extra=False,
+        url_original="https://example.org/1.pdf",
+        pdf_disponivel=True,
+        original_sha256=checksum,
+        pdf_storage_endpoint="https://s3.test",
+        pdf_storage_key=f"querido-diario/pdf/{checksum[:2]}/{checksum}.pdf",
+        pdf_storage_bucket="diarios",
+        pdf_storage_sha256=checksum,
+    )
+
+
+class CatalogoTest(unittest.TestCase):
+    """Verifica navegação, isolamento do destino e integridade do download."""
+
+    def test_download_valida_destino_referencia_e_conteudo(self) -> None:
+        """Rejeita referências obsoletas e arquivos trocados e fecha o corpo recebido."""
+        row = edicao()
+        cliente = Mock()
+        storage = StoragePDF(cliente, "https://s3.test", "diarios")
+        for campo in (
+            "pdf_storage_sha256",
+            "pdf_storage_key",
+            "pdf_storage_bucket",
+            "pdf_storage_endpoint",
+        ):
+            with self.subTest(campo=campo), self.assertRaises(ValueError):
+                storage.baixar({**row, campo: "outro"})
+        cliente.get_object.assert_not_called()
+        for bruto in (b"%PDF-teste", b"%PDF-outro"):
+            corpo = BytesIO(bruto)
+            cliente.get_object.return_value = {"Body": corpo, "ContentLength": len(bruto)}
+            if bruto == b"%PDF-teste":
+                self.assertEqual(storage.baixar(row), bruto)
+            else:
+                with self.assertRaises(ValueError):
+                    storage.baixar(row)
+            self.assertTrue(corpo.closed)
+        cliente.get_object.assert_called_with(Bucket="diarios", Key=row["pdf_storage_key"])
+        self.assertFalse(copia_confirmada({**row, "pdf_disponivel": False}))
+
+    def test_painel_filtra_pagina_e_baixa_apenas_ao_selecionar(self) -> None:
+        """Exercita o formulário real com consultas e storage simulados."""
+        with (
+            patch.dict("os.environ", {"DATABASE_URL": "teste"}),
+            patch("querido_diario.banco.conectar", return_value=nullcontext(Mock())),
+            patch("querido_diario.banco.catalogo_por_uf", return_value={"ES": 26, "GO": 1}),
+            patch("querido_diario.banco.listar_catalogo", return_value=[edicao()]) as listar,
+            patch.object(StoragePDF, "do_ambiente") as configurar,
+        ):
+            tela = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
+            tela.radio[0].set_value("Diários no Neon").run()
+            self.assertEqual(listar.call_args.args[1:], (None, 1, 25))
+            tela.selectbox[0].select("ES").run()
+            tela.number_input[0].set_value(2).run()
+            self.assertEqual(listar.call_args.args[1:], ("ES", 2, 25))
+            configurar.assert_not_called()
+            configurar.return_value.baixar.return_value = b"%PDF-teste"
+            tela.button[0].click().run()
+            self.assertEqual(len(tela.get("download_button")), 1)
+            listar.return_value = [{**edicao(), "pdf_storage_key": None}]
+            tela.selectbox[0].select("GO").run()
+            self.assertEqual(listar.call_args.args[1:], ("GO", 1, 25))
+            self.assertEqual(len(tela.get("download_button")), 0)
+            self.assertEqual(len(tela.dataframe), 1)
+            self.assertFalse(tela.exception)

@@ -81,3 +81,11 @@ CREATE TABLE IF NOT EXISTS querido_diario.eventos_execucao (
     detalhe text
 );
 CREATE INDEX IF NOT EXISTS qd_eventos_execucao ON querido_diario.eventos_execucao (execucao_id, id);
+
+CREATE TABLE IF NOT EXISTS querido_diario.referencias_edicao (
+    origem_id text PRIMARY KEY,
+    edicao_id text NOT NULL REFERENCES querido_diario.edicoes(id),
+    metadados jsonb NOT NULL,
+    CHECK (origem_id <> edicao_id)
+);
+ALTER TABLE querido_diario.eventos_execucao ADD COLUMN IF NOT EXISTS edicao_origem_id text;

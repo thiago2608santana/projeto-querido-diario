@@ -11,9 +11,14 @@ from pathlib import Path
 from threading import Lock
 from zoneinfo import ZoneInfo
 
+import psycopg
 import streamlit as st
+from botocore.exceptions import BotoCoreError, ClientError
+from dotenv import load_dotenv
 
+from querido_diario import banco
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
+from querido_diario.storage import StoragePDF, copia_confirmada
 from querido_diario.tipos import Registro
 
 type EstadoExecucao = tuple[str, int | None, bool, Registro, str]
@@ -212,11 +217,109 @@ def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
             st.rerun()
 
 
+def catalogo() -> None:
+    """Lista as edições do Neon por UF e oferece o PDF escolhido para download."""
+    st.subheader("Diários no Neon")
+    load_dotenv(ROOT / ".env", override=False)
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        st.error("Configure DATABASE_URL para consultar os diários.")
+        return
+    tamanho = 25
+    try:
+        with banco.conectar(dsn) as db:
+            contagens = banco.catalogo_por_uf(db)
+            if not contagens:
+                st.info("Nenhuma edição cadastrada no Neon.")
+                return
+            uf = st.selectbox(
+                "Estado (UF)",
+                [None, *contagens],
+                format_func=lambda sigla: "Todos os estados"
+                if sigla is None
+                else sigla or "Sem UF",
+            )
+            total = sum(contagens.values()) if uf is None else contagens[uf]
+            paginas = (total + tamanho - 1) // tamanho
+            st.caption(f"{total} edições · {paginas} página(s)")
+            pagina = st.number_input(
+                "Página",
+                min_value=1,
+                max_value=paginas,
+                value=1,
+                key=f"catalogo_pagina_{uf}_{paginas}",
+            )
+            rows = banco.listar_catalogo(db, uf, pagina, tamanho)
+    except psycopg.Error:
+        st.error(
+            "Não foi possível consultar o catálogo. Confira a conexão e as permissões no Neon."
+        )
+        return
+    if not rows:
+        st.info("O catálogo mudou. Consulte a primeira página.")
+        return
+    st.dataframe(
+        [
+            {
+                "Publicação": r["publicada_em"],
+                "Município": r["municipio"],
+                "UF": r["uf"],
+                "Número": r["numero"],
+                "Extra": r["extra"],
+                "PDF no storage": copia_confirmada(r),
+                "Fonte": r["url_original"],
+            }
+            for r in rows
+        ],
+        hide_index=True,
+        column_config={"Fonte": st.column_config.LinkColumn("Fonte", display_text="Original")},
+    )
+    disponiveis = {r["id"]: r for r in rows if copia_confirmada(r)}
+    if not disponiveis:
+        st.caption("Nenhuma edição desta página tem PDF confirmado no storage.")
+        return
+
+    def rotulo(chave: str) -> str:
+        """Distingue edições da mesma data e município pelo número e pelo ID."""
+        r = disponiveis[chave]
+        return f"{r['publicada_em']:%d/%m/%Y} · {r['municipio']} · nº {r['numero'] or '—'} · {chave[:10]}"
+
+    selecionado = st.selectbox("Edição para download", list(disponiveis), format_func=rotulo)
+    if st.button("Preparar PDF", key=f"preparar_{selecionado}"):
+        row = disponiveis[selecionado]
+        try:
+            storage = StoragePDF.do_ambiente(obrigatorio=True)
+            if storage is None:
+                raise ValueError("Configure o Object Storage para baixar o PDF.")
+            with st.spinner("Lendo o PDF do storage…"):
+                dados = storage.baixar(row)
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+        except (ClientError, BotoCoreError, OSError):
+            st.error(
+                "Não foi possível ler o PDF do bucket. Confira o objeto e a permissão de leitura."
+            )
+            return
+        nome = f"diario-{row['municipio_id']}-{row['publicada_em']}-{selecionado[:10]}.pdf"
+        st.download_button(
+            "Baixar PDF", dados, file_name=nome, mime="application/pdf", on_click="ignore"
+        )
+
+
 def interface() -> None:
     """Renderiza os controles e acompanha a última tarefa com atualização periódica."""
     st.set_page_config(page_title="Querido Diário · Coleta", page_icon="📄", layout="centered")
     st.title("Querido Diário")
-    st.caption("Coleta de edições municipais e envio de PDFs ao Neon")
+    st.caption("Coleta e consulta de diários municipais")
+    acao = st.radio(
+        "Operação",
+        ["Coletar edições", "Enviar PDFs pendentes", "Histórico", "Diários no Neon"],
+        horizontal=True,
+    )
+    if acao == "Diários no Neon":
+        catalogo()
+        return
     painel = executor()
 
     @st.fragment(run_every=1 if (estado := painel.estado()) and estado[1] is None else None)
@@ -226,9 +329,6 @@ def interface() -> None:
         executando = bool(estado_atual and estado_atual[1] is None)
         if estado and estado[1] is None and not executando:
             st.rerun()
-        acao = st.radio(
-            "Operação", ["Coletar edições", "Enviar PDFs pendentes", "Histórico"], horizontal=True
-        )
         if acao == "Coletar edições":
             coleta(painel, executando)
         elif acao == "Histórico":

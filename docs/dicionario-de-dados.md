@@ -120,3 +120,14 @@ Uma execução pode gerar vários eventos para a mesma edição. Use `etapa = 'e
 | `edicao_id` | text | Sim | Chave calculada quando a edição já foi identificada. Permite registrar falhas anteriores à inserção, portanto não exige a existência da edição. |
 | `municipio_id` | text | Sim | Código IBGE quando conhecido no evento. Para envios avulsos, consulte a edição vinculada. |
 | `detalhe` | text | Sim | Motivo sanitizado quando disponível, como o código HTTP e a página de listagem. |
+| `edicao_origem_id` | text | Sim | ID alternativo que deu origem ao evento ou que estava associado a ele antes da consolidação. O campo `edicao_id` identifica a edição principal. |
+
+## `querido_diario.referencias_edicao`
+
+| Coluna | Tipo | Aceita NULL? | Descrição |
+| --- | --- | --- | --- |
+| `origem_id` | text | Não | Chave primária, calculada com os campos originais da fonte. |
+| `edicao_id` | text | Não | Chave estrangeira para a edição principal em `edicoes`. |
+| `metadados` | jsonb | Não | Registro bruto da referência alternativa que estabeleceu a associação, inclusive os links originais. |
+
+Na coleta, o caminho S3 de migração reconhecido é convertido para a URL HTTPS pública antes de calcular o ID principal e bloquear a edição. As chaves dos trechos da edição principal são preservadas.

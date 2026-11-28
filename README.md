@@ -73,6 +73,14 @@ executar a CLI quando esse ambiente existe.
   quatro tentativas, portanto o tempo total pode exceder esse valor. Timeouts
   continuam sendo apresentados como falhas de consulta.
   Pela CLI: `uv run --locked python -m querido_diario cobertura --municipio 3550308 --inicio 2026-11-01 --fim 2026-11-14`.
+- **Diários no Neon** lista todas as edições registradas, inclusive as que possuem
+  apenas metadados. Selecione **Todos os estados**, uma UF ou **Sem UF** (quando
+  houver registros sem sigla). Use **Página** para percorrer os resultados, em
+  grupos de 25 e em ordem de publicação. A coluna **Fonte** abre o original.
+  Para baixar uma cópia confirmada, escolha a edição, clique em **Preparar PDF**
+  e depois em **Baixar PDF**. O servidor lê o objeto do bucket configurado no
+  `.env`, verifica o SHA-256 e entrega o arquivo ao navegador. A listagem exige
+  acesso de leitura ao Postgres, e o download exige leitura no Object Storage.
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
 - O painel mostra o registro durante a execução e o resumo ao final. Use
@@ -387,3 +395,21 @@ Fonte dos dados: [Querido Diário, da Open Knowledge Brasil](https://queridodiar
 Consulte a [documentação da API pública](https://docs.queridodiario.ok.org.br/pt-br/latest/utilizando/api-publica.html)
 e atribua a fonte ao reutilizar os dados, conforme as
 [licenças do projeto](https://docs.queridodiario.ok.org.br/pt-br/latest/#licencas-termos-de-uso-e-politica-de-privacidade).
+
+### Referências S3 de migração e edições duplicadas
+
+A coleta por API e por manifesto reconhece o caminho do bucket
+`okbr-qd-migration` formado por código IBGE, data e nome hexadecimal de 40
+caracteres seguido de `.pdf`. As referências S3 e HTTPS equivalentes usam a mesma
+edição e o mesmo bloqueio. Município, data, número, indicador de edição extra e
+checksum continuam participando da identidade. Quando os IDs diferem, a tabela
+`referencias_edicao` guarda os metadados da origem e o comando `edicao` aceita
+também o ID antigo. O contador `edicoes` em `sync` conta entradas processadas:
+duas referências podem corresponder a uma única edição no catálogo.
+
+Para instalações com o par histórico de Vitória de 02/01/2026, execute na raiz
+`uv run --locked python -m tools.consolidar_vitoria`. A migração é específica
+dessa edição e pode ser repetida. Ela verifica arquivos, destino do PDF, trechos
+e confirmações vetoriais, transfere os eventos preservando o ID anterior e
+mantém os trechos da edição HTTPS. Use `init` para preparar o novo esquema em
+outras instalações. Coletas novas também o preparam automaticamente.

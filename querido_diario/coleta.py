@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import re
 import textwrap
 from collections.abc import Iterator
 from datetime import date, datetime, timezone
@@ -61,6 +62,27 @@ def chave_edicao(row: EdicaoFonte) -> str:
         )
     )
     return sha256(material.encode())
+
+
+def referencia_https(row: EdicaoFonte) -> EdicaoFonte:
+    """Converte somente o caminho conhecido da migração do Querido Diário.
+
+    Preserva município, data, número, indicador de edição extra e checksum usados
+    na identidade. A entrada original continua disponível para auditoria.
+    """
+    prefixo = "s3://okbr-qd-migration/"
+    url = row["url"]
+    if not url.startswith(prefixo):
+        return row
+    caminho = url.removeprefix(prefixo).removeprefix("/")
+    esperado = f"{row['territory_id']}/{row['date']}/"
+    if not re.fullmatch(re.escape(esperado) + r"[a-f0-9]{40}\.pdf", caminho):
+        return row
+    nova = row.copy()
+    nova["url"] = f"https://data.queridodiario.ok.org.br/{caminho}"
+    if row.get("txt_url") == url[:-4] + ".txt":
+        nova["txt_url"] = nova["url"][:-4] + ".txt"
+    return nova
 
 
 def _existente(
@@ -140,6 +162,8 @@ def coletar_edicao(
     raiz: Path,
     row: EdicaoFonte,
     converter: "DocumentConverter | None" = None,
+    *,
+    alternativa: bool = False,
 ) -> ResultadoColeta:
     """Baixa arquivos faltantes ou corrompidos e atualiza texto e metadados.
 
@@ -153,6 +177,7 @@ def coletar_edicao(
         raiz: Diretório do acervo local.
         row: Registro da fonte; campos extras são preservados nos metadados.
         converter: Extrator Docling opcional para PDFs sem TXT utilizável.
+        alternativa: Prefere os metadados HTTPS já gravados ao revisitar uma referência S3.
 
     Returns:
         Disponibilidade local do PDF e do texto e etapas que falharam.
@@ -167,6 +192,8 @@ def coletar_edicao(
     anterior = (
         db.execute("SELECT * FROM querido_diario.edicoes WHERE id = %s", (chave,)).fetchone() or {}
     )
+    if alternativa and anterior and anterior["url_original"] == row["url"]:
+        row = validar_edicao(anterior["metadados"])
     erros: list[str] = []
     original = _existente(raiz, anterior, "original")
     if original is None:

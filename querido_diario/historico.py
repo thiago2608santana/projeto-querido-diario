@@ -37,13 +37,15 @@ class Execucao:
         edicao: str | None = None,
         municipio: str | None = None,
         detalhe: str | None = None,
+        *,
+        origem_id: str | None = None,
     ) -> None:
         """Registra uma ocorrência na transação atual, inclusive antes de existir a edição."""
         self.db.execute(
             """INSERT INTO querido_diario.eventos_execucao
-               (execucao_id, etapa, resultado, edicao_id, municipio_id, detalhe)
-               VALUES (%s,%s,%s,%s,%s,%s)""",
-            (self.id, etapa, resultado, edicao, municipio, detalhe),
+               (execucao_id, etapa, resultado, edicao_id, municipio_id, detalhe, edicao_origem_id)
+               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+            (self.id, etapa, resultado, edicao, municipio, detalhe, origem_id),
         )
 
 
