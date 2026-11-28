@@ -9,7 +9,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from .tipos import Conexao, Recorte, Registro, Trecho
+from .tipos import Conexao, EdicaoFonte, Recorte, Registro, Trecho
 
 SCHEMA = Path(__file__).with_name("schema.sql")
 REFERENCIA = """
@@ -240,3 +240,49 @@ def confirmar_pdf(
     """,
         (endpoint, bucket, key, checksum, edicao_id),
     )
+
+
+def catalogo_por_uf(db: Conexao) -> dict[str, int]:
+    """Conta as edições de cada UF, agrupando registros sem sigla na chave vazia."""
+    rows = db.execute("""
+        SELECT coalesce(upper(trim(uf)), '') AS estado, count(*) AS total
+        FROM querido_diario.edicoes GROUP BY 1 ORDER BY 1
+    """).fetchall()
+    return {r["estado"]: r["total"] for r in rows}
+
+
+def listar_catalogo(db: Conexao, uf: str | None, pagina: int, tamanho: int = 25) -> list[Registro]:
+    """Lê uma página ordenada por publicação e ID; None inclui todas as UFs."""
+    if pagina < 1 or not 1 <= tamanho <= 100:
+        raise ValueError("Página ou tamanho inválido.")
+    return db.execute(
+        """
+        SELECT id, municipio_id, municipio, uf, publicada_em, numero, extra, url_original,
+               pdf_disponivel, original_sha256, pdf_storage_endpoint, pdf_storage_bucket,
+               pdf_storage_key, pdf_storage_sha256
+        FROM querido_diario.edicoes
+        WHERE (%s::text IS NULL OR coalesce(upper(trim(uf)), '') = %s)
+        ORDER BY publicada_em DESC, id LIMIT %s OFFSET %s
+    """,
+        (uf, uf, tamanho, (pagina - 1) * tamanho),
+    ).fetchall()
+
+
+def resolver_referencia(db: Conexao, origem: str, esperada: str) -> str:
+    """Confere o destino já registrado antes de bloquear a edição principal."""
+    ref = db.execute(
+        "SELECT edicao_id FROM querido_diario.referencias_edicao WHERE origem_id=%s", (origem,)
+    ).fetchone()
+    if ref and ref["edicao_id"] != esperada:
+        raise ValueError("Referência alternativa aponta para outra edição")
+    return ref["edicao_id"] if ref else esperada
+
+
+def registrar_referencia(db: Conexao, origem: str, destino: str, dados: EdicaoFonte) -> None:
+    """Guarda o ID antigo e o registro bruto na transação da edição principal."""
+    db.execute(
+        """INSERT INTO querido_diario.referencias_edicao (origem_id,edicao_id,metadados)
+                  VALUES (%s,%s,%s) ON CONFLICT (origem_id) DO NOTHING""",
+        (origem, destino, Jsonb(dados)),
+    )
+    resolver_referencia(db, origem, destino)

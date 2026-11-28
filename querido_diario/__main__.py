@@ -216,15 +216,29 @@ def _processar(
         chave, codigo = None, None
         etapa = "validacao"
         try:
-            row = validar_edicao(valor)
+            bruto = validar_edicao(valor)
+            row = coleta.referencia_https(bruto)
+            origem = coleta.chave_edicao(bruto)
             chave = coleta.chave_edicao(row)
+            if origem != chave:
+                chave = banco.resolver_referencia(db, origem, chave)
             codigo = str(row["territory_id"])
             tarefa.edicao = chave
             tarefa.municipio = codigo
             etapa = "coleta"
             with banco.exclusivo(db, "edicao:" + chave):
-                result = coleta.coletar_edicao(db, fonte, raiz, row, converter)
-                tarefa.evento("edicao", result["acao"], chave, codigo)
+                result = coleta.coletar_edicao(
+                    db, fonte, raiz, row, converter, alternativa=row is not bruto
+                )
+                if origem != chave:
+                    banco.registrar_referencia(db, origem, chave, bruto)
+                tarefa.evento(
+                    "edicao",
+                    result["acao"],
+                    chave,
+                    codigo,
+                    origem_id=origem if origem != chave else None,
+                )
                 for falha in result["falhas"]:
                     nome, _, detalhe = falha.partition(": ")
                     tarefa.evento(nome, "falha", chave, codigo, detalhe or None)
@@ -371,7 +385,9 @@ def main() -> int:
                     resultado = buscar(db, args)
                 else:
                     resultado = db.execute(
-                        "SELECT * FROM querido_diario.edicoes WHERE id = %s", (args.id,)
+                        """SELECT * FROM querido_diario.edicoes WHERE id = coalesce(
+                           (SELECT edicao_id FROM querido_diario.referencias_edicao WHERE origem_id=%s), %s)""",
+                        (args.id, args.id),
                     ).fetchone()
         print(json.dumps(resultado, default=str, ensure_ascii=False, indent=2))
         falhas = resultado.get("falhas", 0) if isinstance(resultado, dict) else 0

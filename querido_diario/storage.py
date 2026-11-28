@@ -4,6 +4,7 @@ import hashlib
 import logging
 import os
 import re
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -13,7 +14,8 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from . import banco
-from .tipos import Conexao
+from .fonte import MAX_FILE
+from .tipos import Conexao, Registro
 
 LOG = logging.getLogger(__name__)
 AWS_VARS = ("AWS_ENDPOINT_URL_S3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_REGION")
@@ -22,6 +24,19 @@ AWS_VARS = ("AWS_ENDPOINT_URL_S3", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
 def raiz_acervo() -> Path:
     """Resolve a mesma pasta de acervo para coleta e envio de arquivos antigos."""
     return Path(os.getenv("QD_ACERVO", "data/acervo")).expanduser().resolve()
+
+
+def copia_confirmada(row: Registro) -> bool:
+    """Verifica se a referência remota corresponde ao PDF atual da edição."""
+    checksum = row["original_sha256"] or ""
+    return bool(
+        row["pdf_disponivel"]
+        and re.fullmatch(r"[0-9a-f]{64}", checksum)
+        and row["pdf_storage_sha256"] == checksum
+        and row["pdf_storage_endpoint"]
+        and row["pdf_storage_bucket"]
+        and row["pdf_storage_key"] == f"querido-diario/pdf/{checksum[:2]}/{checksum}.pdf"
+    )
 
 
 class StoragePDF:
@@ -89,6 +104,22 @@ class StoragePDF:
     def destino(self) -> tuple[str, str]:
         """Retorna os campos que identificam o destino confirmado no Neon."""
         return self.endpoint, self.bucket
+
+    def baixar(self, row: Registro) -> bytes:
+        """Lê um PDF confirmado do destino configurado e confere seu SHA-256."""
+        if not copia_confirmada(row):
+            raise ValueError("Esta edição não tem uma cópia confirmada do PDF atual.")
+        if (row["pdf_storage_endpoint"], row["pdf_storage_bucket"]) != self.destino:
+            raise ValueError("O PDF pertence a outro endpoint ou bucket. Confira a configuração.")
+        resposta = self.client.get_object(Bucket=self.bucket, Key=row["pdf_storage_key"])
+        with closing(resposta["Body"]) as corpo:
+            tamanho = resposta["ContentLength"]
+            if not 0 < tamanho <= MAX_FILE:
+                raise ValueError("Tamanho do PDF fora do limite do acervo.")
+            dados: bytes = corpo.read(tamanho + 1)
+        if len(dados) != tamanho or hashlib.sha256(dados).hexdigest() != row["original_sha256"]:
+            raise ValueError("O arquivo recebido diverge do PDF registrado no Neon.")
+        return dados
 
     def enviar(self, path: Path, checksum: str) -> str:
         """Confere o arquivo local e reaproveita objetos idênticos em retentativas.
