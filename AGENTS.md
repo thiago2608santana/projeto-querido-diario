@@ -25,6 +25,12 @@
 
 - Mantenha o envio por Enter desativado. Registre coletas e envios em `execucoes` e `eventos_execucao`; confirme o evento de edição na mesma transação dos dados. A cobertura continua independente do Neon.
 
+## Notebooks de estudo
+
+- Use [notebooks/rag_agentico_diarios.ipynb](notebooks/rag_agentico_diarios.ipynb) para estudar RAG adaptativo no acervo. Mantenha células separadas para a busca de referência, a proposta e revisão do plano, as subconsultas, a seleção de evidências, a síntese e a avaliação.
+- Preserve um exemplo fictício executável sem serviços externos. Separe a ativação do acervo, dos embeddings e do LLM. No acervo, mantenha o recorte fixo na investigação e deixe as subconsultas adicionais sujeitas à revisão de quem executa o notebook.
+- Reutilize a busca e a recuperação de trechos do pipeline. Monte as referências a partir do Neon, confira as citações no trecho integral e indique página somente quando conferida no PDF. Ao validar mudanças no notebook, execute todas as células no modo fictício e simule os serviços externos.
+
 ## Validação
 
 - Testes locais: `uv run --locked python -m unittest discover -s tests -v`.
