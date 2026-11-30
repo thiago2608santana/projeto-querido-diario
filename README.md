@@ -254,6 +254,36 @@ e ignora IDs antigos durante a recuperação. Esses vetores antigos podem
 permanecer no Pinecone até a manutenção do namespace. Se usar OpenAI, o comando
 `indexar` envia os trechos e a busca semântica envia a consulta à API de embeddings.
 
+## Estudar RAG adaptativo no notebook
+
+Abra [RAG agêntico para diários oficiais](notebooks/rag_agentico_diarios.ipynb)
+com o kernel Python 3.13 de `.venv/bin/python` após rodar `uv sync --locked`.
+Execute célula por célula. O exemplo inicial usa um pregão fictício e funciona
+sem credenciais ou acesso à rede.
+
+O notebook compara a busca de uma passagem com uma segunda rodada de buscas
+por identificador de processo. Ele mostra os rankings lexical e vetorial,
+a fusão por posição (RRF), o plano, as consultas revisadas, os trechos
+integrais e a linha do tempo citada. A aprovação das subconsultas e a revisão
+das afirmações são manuais. Cada estratégia tem o mesmo teto de trechos na
+resposta. A última seção compara cobertura de edições, citações, tempo e uso
+do modelo.
+
+Para usar o acervo, defina `SIMULAR = False` e configure `DATABASE_URL` no
+`.env` para consultar os dados já coletados. Preencha a pergunta e delimite
+o acervo por município e data. Ative `USAR_VETORES` para incluir o Pinecone
+com o perfil de embeddings já indexado. Ative `USAR_LLM` e configure
+`OPENAI_API_KEY` para obter sugestões de busca e respostas estruturadas.
+Essas opções podem gerar cobranças. Com o LLM desligado, preencha suas
+próprias consultas e afirmações nas células indicadas.
+
+As pistas de resumos podem ser anotadas diretamente. A leitura de
+`data/atos_extraidos.xlsx` é opcional e requer `openpyxl`. Confira a edição
+de origem das linhas escolhidas. As respostas apontam para a edição e o
+trecho no Neon. Use o PDF para conferir a página antes de informá-la.
+O notebook consulta o acervo existente em modo de leitura e mantém os
+resultados na sessão do kernel.
+
 ## Resumir uma edição com GPT
 
 Use o TXT integral que o pipeline guardou no caminho `texto_caminho` dentro

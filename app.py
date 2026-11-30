@@ -310,6 +310,7 @@ def catalogo() -> None:
 def interface() -> None:
     """Renderiza os controles e acompanha a última tarefa com atualização periódica."""
     st.set_page_config(page_title="Querido Diário · Coleta", page_icon="📄", layout="centered")
+    st.image(ROOT / "assets" / "banner.png", width="stretch", alt="")
     st.title("Querido Diário")
     st.caption("Coleta e consulta de diários municipais")
     acao = st.radio(
