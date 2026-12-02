@@ -224,9 +224,9 @@ class Fonte:
                 motivo = motivo_http(exc)
                 if attempt == 3:
                     raise
-            LOG.warning("Falha transitória (%s). Nova tentativa em %ss.", motivo, delay)
             if self.ao_repetir:
                 self.ao_repetir(etapa, f"{contexto} {motivo}, tentativa {attempt + 1}".strip())
+            LOG.warning("Falha transitória (%s). Nova tentativa em %ss.", motivo, delay)
             time.sleep(delay)
         raise RuntimeError("Tentativas HTTP esgotadas")
 

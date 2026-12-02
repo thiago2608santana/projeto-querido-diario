@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from uuid import UUID, uuid4
 
+import psycopg
 from psycopg.types.json import Jsonb
 
 from .tipos import Conexao, Registro, ResumoColeta, ResumoEnvio
@@ -28,7 +29,16 @@ class Execucao:
 
     def retentativa(self, etapa: str, detalhe: str) -> None:
         """Registra falha transitória sem incrementar o contador de falhas finais."""
-        self.evento(etapa, "retentativa", self.edicao, self.municipio, detalhe)
+        try:
+            self.evento(etapa, "retentativa", self.edicao, self.municipio, detalhe)
+        except psycopg.Error as exc:
+            LOG.error(
+                "Falha ao registrar retentativa de %s no Postgres (%s). Motivo HTTP: %s.",
+                etapa,
+                exc.sqlstate or type(exc).__name__,
+                detalhe,
+            )
+            raise
 
     def evento(
         self,
@@ -71,18 +81,36 @@ def registrar(
         estado = "interrompida"
         raise
     except Exception as exc:
-        tarefa.evento(tarefa.etapa, "falha", detalhe=type(exc).__name__)
+        try:
+            tarefa.evento(tarefa.etapa, "falha", detalhe=type(exc).__name__)
+        except psycopg.Error as falha:
+            LOG.warning(
+                "Falha ao registrar o erro de %s no histórico (%s).",
+                tarefa.id,
+                falha.sqlstate or type(falha).__name__,
+            )
         raise
     finally:
-        db.execute(
-            """UPDATE querido_diario.execucoes SET encerrada_em=clock_timestamp(),
-                      estado=%s, resumo=%s WHERE id=%s""",
-            (
-                estado,
-                Jsonb({k: v.isoformat() if isinstance(v, date) else v for k, v in resumo.items()}),
+        try:
+            db.execute(
+                """UPDATE querido_diario.execucoes SET encerrada_em=clock_timestamp(),
+                          estado=%s, resumo=%s WHERE id=%s""",
+                (
+                    estado,
+                    Jsonb(
+                        {k: v.isoformat() if isinstance(v, date) else v for k, v in resumo.items()}
+                    ),
+                    tarefa.id,
+                ),
+            )
+        except psycopg.Error as falha:
+            if estado not in ("falhou", "interrompida"):
+                raise
+            LOG.warning(
+                "Falha ao encerrar a execução %s no histórico (%s).",
                 tarefa.id,
-            ),
-        )
+                falha.sqlstate or type(falha).__name__,
+            )
 
 
 def consultar(db: Conexao, identificador: UUID | None) -> Registro:

@@ -11,6 +11,7 @@ dependencies = [
     "ipywidgets>=8.1.9",
     "ollama",
     "openai",
+    "openai-agents>=0.26.0",
     "pinecone",
     "psycopg[binary]",
     "python-dotenv",
