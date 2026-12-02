@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
+import psycopg
 
 from querido_diario import historico
 from querido_diario.__main__ import _processar
@@ -64,6 +65,38 @@ class HistoricoTest(unittest.TestCase):
         avisar.assert_called_once_with(
             "listagem", "3550308 em 2026-11-26, offset 0 HTTP 503, tentativa 1"
         )
+
+    def test_queda_do_postgres_ao_registrar_retentativa(self) -> None:
+        """Mostra onde a retentativa parou e preserva o primeiro erro do banco."""
+        db = Mock()
+        erro_original = psycopg.OperationalError("mensagem privada da conexão")
+        db.execute.side_effect = [
+            None,
+            erro_original,
+            psycopg.OperationalError("falha ao gravar erro"),
+            psycopg.OperationalError("falha ao encerrar"),
+        ]
+        resposta = Mock(side_effect=httpx.ReadTimeout("timeout"))
+        resumo: ResumoColeta = {"edicoes": 0, "pdfs": 0, "textos": 0, "falhas": 0}
+        dia = date(2026, 1, 1)
+        with (
+            httpx.Client(transport=httpx.MockTransport(resposta)) as cliente,
+            self.assertLogs("querido_diario", level="WARNING") as logs,
+            self.assertRaises(psycopg.OperationalError) as erro,
+            historico.registrar(db, "sync", {}, resumo) as tarefa,
+        ):
+            tarefa.etapa = "listagem"
+            tarefa.municipio = "5300108"
+            fonte = Fonte(cliente, DEFAULT_API, 0, ao_repetir=tarefa.retentativa)
+            list(fonte.edicoes("5300108", dia, dia, 25))
+
+        self.assertIs(erro.exception, erro_original)
+        resposta.assert_called_once()
+        mensagens = "\n".join(logs.output)
+        self.assertIn("Falha ao registrar retentativa de listagem no Postgres", mensagens)
+        self.assertIn("5300108 em 2026-01-01, offset 0 ReadTimeout", mensagens)
+        self.assertNotIn("Nova tentativa", mensagens)
+        self.assertNotIn("mensagem privada da conexão", mensagens)
 
     def test_interrupcao_encerra_a_execucao(self) -> None:
         """Preserva a interrupção e marca o estado da operação."""

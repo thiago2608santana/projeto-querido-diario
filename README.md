@@ -111,6 +111,8 @@ que não concluiu. Use os eventos para acompanhar uma execução aberta. O resum
 com os contadores é gravado ao encerrar. Interromper pelo painel ou com Ctrl+C
 marca o encerramento quando o banco está acessível. Uma queda abrupta do processo
 ou do banco pode deixar a execução **aberta**, com os eventos já confirmados.
+Se o Postgres falhar ao registrar uma retentativa, a coleta informa no log a
+etapa e o motivo HTTP e a operação é interrompida.
 
 O painel é local, sem autenticação, e executa uma tarefa de cada vez por
 servidor Streamlit. Deixe o servidor aberto durante a execução. O painel
@@ -253,6 +255,18 @@ prefixo configurado. Se apagar ou recriar o índice no Pinecone, use um novo
 e ignora IDs antigos durante a recuperação. Esses vetores antigos podem
 permanecer no Pinecone até a manutenção do namespace. Se usar OpenAI, o comando
 `indexar` envia os trechos e a busca semântica envia a consulta à API de embeddings.
+
+## Comparar agentes do Neon
+
+Abra [o notebook SQL](notebooks/exploracao_agente_neon.ipynb) e
+[o notebook MCP](notebooks/exploracao_agente_neon_mcp.ipynb) com o kernel
+Python 3.13 do projeto. Use o mesmo banco e branch do Neon, o mesmo modelo,
+timeout e limite de turnos. Ative `USAR_AGENTE_OPENAI` e
+`EXECUTAR_COMPARACAO` nos dois notebooks para rodar as perguntas definidas em
+[comparacao_agentes_neon.py](notebooks/comparacao_agentes_neon.py).
+Depois das duas rodadas, a última célula compara respostas, chamadas de
+ferramentas e tempo por pergunta. Os resultados das últimas rodadas ficam em
+`notebooks/resultados/comparacao_agentes_neon/`.
 
 ## Estudar RAG adaptativo no notebook
 
