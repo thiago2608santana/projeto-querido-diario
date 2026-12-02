@@ -1,4 +1,8 @@
-"""Valida extração de atos e rastreabilidade sem usar serviços externos."""
+"""Valida extração de atos e rastreabilidade sem usar serviços externos.
+
+As entradas combinam textos de exemplo e respostas estruturadas simuladas. Os casos conferem o
+que foi validado, rejeitado ou preservado quando ocorre uma falha.
+"""
 
 import hashlib
 import json
@@ -18,7 +22,16 @@ TEXTO = (
 
 
 def ato(evidencia: str = TEXTO) -> dict[str, object]:
-    """Produz campos do aviso de teste, todos sustentados pela mesma passagem."""
+    """Produz campos do aviso de teste, todos sustentados pela mesma passagem.
+
+    Permite alterar a evidência sem alterar os campos que o teste pretende conferir.
+
+    Args:
+        evidencia: Passagem de origem que deve sustentar os campos preenchidos.
+
+    Returns:
+        Dicionário de exemplo no formato dos candidatos da API.
+    """
     return {
         "tipo_ato": "aviso_de_licitacao",
         "orgao": "Secretaria Municipal de Educação",
@@ -31,7 +44,16 @@ def ato(evidencia: str = TEXTO) -> dict[str, object]:
 
 
 def cliente_simulado(atos: list[dict[str, object]]) -> Mock:
-    """Retorna um cliente que entrega uma saída estruturada sem rede."""
+    """Retorna um cliente que entrega uma saída estruturada sem rede.
+
+    A lista pode ser vazia para verificar o tratamento de páginas sem atos.
+
+    Args:
+        atos: Atos que a resposta da API deve entregar ao pipeline.
+
+    Returns:
+        Mock que reproduz o formato de retorno usado na extração.
+    """
     cliente = Mock(spec=OpenAI)
     cliente.responses.create.return_value = Mock(
         status="completed", output_text=json.dumps({"atos": atos})
@@ -40,14 +62,33 @@ def cliente_simulado(atos: list[dict[str, object]]) -> Mock:
 
 
 class ExtrairAtosTest(unittest.TestCase):
-    """Protege os campos ausentes, evidências, limites e tratamento de falhas."""
+    """Protege os campos ausentes, evidências, limites e tratamento de falhas.
+
+    As entradas combinam textos de exemplo e respostas estruturadas simuladas. Os casos
+    conferem o que foi validado, rejeitado ou preservado quando ocorre uma falha.
+    """
 
     def test_sdk_real_com_transporte_simulado(self) -> None:
-        """Exercita Responses com JSON Schema estrito e preserva offsets e valores."""
+        """Exercita Responses com JSON Schema estrito e preserva offsets e valores.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         pedidos: list[dict[str, object]] = []
 
         def responder(request: httpx.Request) -> httpx.Response:
-            """Inspeciona a requisição serializada e simula o protocolo da OpenAI."""
+            """Inspeciona a requisição serializada e simula o protocolo da OpenAI.
+
+            Confere o contrato enviado ao transporte sem precisar de uma chave externa.
+
+            Args:
+                request: Requisição HTTP serializada pelo cliente OpenAI.
+
+            Returns:
+                Resposta HTTP simulada com JSON compatível com o SDK.
+            """
             pedidos.append(json.loads(request.content))
             return httpx.Response(
                 200,
@@ -101,7 +142,13 @@ class ExtrairAtosTest(unittest.TestCase):
         self.assertEqual(set(campos["required"]), set(campos["properties"]))
 
     def test_campos_ausentes_e_edicao_sem_atos(self) -> None:
-        """Mantém None para informações ausentes e aceita uma lista vazia de atos."""
+        """Mantém None para informações ausentes e aceita uma lista vazia de atos.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         parcial = dict.fromkeys(ato())
         parcial["evidencia"] = "Aviso de licitação"
         resultado = extrair_atos("Aviso de licitação", cliente=cliente_simulado([parcial]))
@@ -113,13 +160,25 @@ class ExtrairAtosTest(unittest.TestCase):
         self.assertEqual(vazio.status, "completa")
 
     def test_espacos_normalizados_remetem_ao_texto_original(self) -> None:
-        """Aceita espaços normalizados na citação e devolve a passagem original."""
+        """Aceita espaços normalizados na citação e devolve a passagem original.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         resultado = extrair_atos(TEXTO, cliente=cliente_simulado([ato(" ".join(TEXTO.split()))]))
         self.assertEqual(resultado.atos[0].evidencia, TEXTO)
         self.assertEqual(resultado.atos[0].fim, len(TEXTO))
 
     def test_rejeita_campos_inventados_ou_emprestados_de_outro_ato(self) -> None:
-        """Confere cada campo na evidência específica do ato ao qual foi associado."""
+        """Confere cada campo na evidência específica do ato ao qual foi associado.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         for campo, valor in (
             ("numero_processo", "999/2026"),
             ("objeto", ""),
@@ -139,7 +198,13 @@ class ExtrairAtosTest(unittest.TestCase):
                 self.assertEqual(falha.candidato.model_dump()[campo], valor)
 
     def test_rejeita_citacao_ausente_ou_ambigua(self) -> None:
-        """Distingue citação vazia, ausente e repetida, guardando o candidato."""
+        """Distingue citação vazia, ausente e repetida, guardando o candidato.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         for texto, evidencia, motivo in (
             (TEXTO, "", "evidencia_vazia"),
             (TEXTO, "Passagem inventada", "evidencia_ausente"),
@@ -158,7 +223,13 @@ class ExtrairAtosTest(unittest.TestCase):
                 self.assertEqual(dados["falhas"][0]["candidato"]["evidencia"], evidencia)
 
     def test_sobreposicao_cobre_texto_e_deduplica_mesma_ocorrencia(self) -> None:
-        """Remove apenas a duplicata com campos e offsets idênticos entre dois blocos."""
+        """Remove apenas a duplicata com campos e offsets idênticos entre dois blocos.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         texto = "x" * 1450 + " ".join(TEXTO.split()) + "y" * 1000
         intervalos = _dividir(texto, 2000, 800, 64)
         self.assertEqual(intervalos[0][0], 0)
@@ -174,7 +245,13 @@ class ExtrairAtosTest(unittest.TestCase):
         self.assertEqual(resultado.atos[0].inicio, 1450)
 
     def test_preserva_mais_de_oito_atos_e_eventos_do_mesmo_processo(self) -> None:
-        """Mantém dez ocorrências, incluindo aviso e suspensão do mesmo processo."""
+        """Mantém dez ocorrências, incluindo aviso e suspensão do mesmo processo.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         partes = [f"{TEXTO}\nIdentificação da publicação {i}." for i in range(10)]
         atos = [ato(parte) for parte in partes]
         partes[1] = partes[1].replace("AVISO DE LICITAÇÃO", "SUSPENSÃO")
@@ -184,7 +261,13 @@ class ExtrairAtosTest(unittest.TestCase):
         self.assertEqual(resultado.atos[1].tipo_ato, "suspensao")
 
     def test_limites_invalidos_nao_fazem_chamadas(self) -> None:
-        """Valida parâmetros e número total de blocos antes de criar o cliente."""
+        """Valida parâmetros e número total de blocos antes de criar o cliente.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         with patch("tools.extrair_atos.OpenAI") as criar:
             for parametros in (
                 {"texto": " "},
@@ -204,7 +287,13 @@ class ExtrairAtosTest(unittest.TestCase):
             criar.assert_not_called()
 
     def test_resposta_incompleta_recusada_e_json_invalido(self) -> None:
-        """Registra falhas de resposta sem confundir lista vazia com sucesso."""
+        """Registra falhas de resposta sem confundir lista vazia com sucesso.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         cliente = cliente_simulado([ato()])
         for status, conteudo, motivo in (
             ("incomplete", "{}", "resposta_incompleta"),
@@ -222,7 +311,13 @@ class ExtrairAtosTest(unittest.TestCase):
                 self.assertIsNone(resultado.falhas[0].candidato)
 
     def test_preserva_atos_antes_e_depois_de_rejeicao_e_continua_blocos(self) -> None:
-        """Uma evidência inválida não perde atos nem impede os próximos blocos."""
+        """Uma evidência inválida não perde atos nem impede os próximos blocos.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         partes = [" ".join(TEXTO.split()) + f" Publicação {i}." for i in range(3)]
         texto = (partes[0] + " " + partes[1]).ljust(2000, " ") + partes[2]
         cliente = cliente_simulado([])
@@ -245,7 +340,13 @@ class ExtrairAtosTest(unittest.TestCase):
             self.assertEqual(texto[item.inicio : item.fim], item.evidencia)
 
     def test_falha_de_resposta_preserva_anterior_e_continua_proximo(self) -> None:
-        """Falha no segundo bloco mantém o primeiro e ainda processa o terceiro."""
+        """Falha no segundo bloco mantém o primeiro e ainda processa o terceiro.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         passagem = " ".join(TEXTO.split())
         ultima = passagem + " Último aviso."
         texto = passagem.ljust(4000, " ") + ultima
@@ -268,7 +369,13 @@ class ExtrairAtosTest(unittest.TestCase):
                 self.assertEqual(resultado.falhas[0].fim_bloco, 4000)
 
     def test_falha_api_interrompe_com_resultado_parcial(self) -> None:
-        """Preserva progresso e causa original sem insistir após falha do SDK."""
+        """Preserva progresso e causa original sem insistir após falha do SDK.
+
+        As entradas combinam textos de exemplo e respostas estruturadas simuladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         request = httpx.Request("POST", "https://example.test/responses")
         erros = [
             APIConnectionError(request=request),

@@ -1,4 +1,8 @@
-"""Indexação densa em Pinecone e recuperação de citações no Neon."""
+"""Indexação densa em Pinecone e recuperação de citações no Neon.
+
+Recebe textos, consultas e rankings. Gera e valida embeddings, indexa trechos pendentes e
+devolve resultados semânticos ou híbridos com as referências recuperadas no Postgres.
+"""
 
 import math
 import os
@@ -14,7 +18,16 @@ BATCH_SIZE = 32
 
 
 def exigir(nome: str) -> str:
-    """Lê configuração sem imprimir o valor, mesmo em caso de erro."""
+    """Lê configuração sem imprimir o valor, mesmo em caso de erro.
+
+    Valor ausente levanta ValueError contendo o nome da variável.
+
+    Args:
+        nome: Nome da variável de ambiente obrigatória.
+
+    Returns:
+        Valor da configuração pronto para uso pelo cliente.
+    """
     valor = os.getenv(nome, "").strip()
     if not valor:
         raise ValueError(f"Configure {nome} no ambiente ou .env")
@@ -22,10 +35,22 @@ def exigir(nome: str) -> str:
 
 
 class BuscaVetorial:
-    """Usa o mesmo provedor, modelo e namespace para gravar e consultar."""
+    """Usa o mesmo provedor, modelo e namespace para gravar e consultar.
+
+    Um perfil identifica o provedor, o modelo, a dimensão e o destino dos vetores. Os métodos
+    transformam textos em embeddings ou recuperam no Postgres as referências dos trechos
+    encontrados.
+    """
 
     def __init__(self) -> None:
-        """Configura os clientes externos e isola o namespace por modelo e dimensão."""
+        """Configura os clientes externos e isola o namespace por modelo e dimensão.
+
+        O perfil inclui informações suficientes para separar vetores gerados por configurações
+        diferentes.
+
+        Returns:
+            None. Inicializa a configuração dos clientes de embeddings e Pinecone.
+        """
         from pinecone import Pinecone
 
         # Os SDKs OpenAI e Ollama têm interfaces incompatíveis nesta fronteira.
@@ -62,6 +87,9 @@ class BuscaVetorial:
     def embeddings(self, textos: list[str]) -> list[list[float]]:
         """Gera vetores na ordem dos textos e valida a resposta do provedor.
 
+        Valida formato, dimensões, valores finitos e associação dos resultados antes de
+        retorná-los.
+
         Args:
             textos: Textos enviados ao modelo de embeddings configurado.
 
@@ -91,7 +119,17 @@ class BuscaVetorial:
         return valores
 
     def indexar(self, db: Conexao, maximo: int) -> int:
-        """Confirma cada lote depois do upsert. Uma nova execução retoma os pendentes."""
+        """Confirma cada lote depois do upsert. Uma nova execução retoma os pendentes.
+
+        A confirmação ocorre depois do upsert, permitindo repetir lotes que ficaram pendentes.
+
+        Args:
+            db: Conexão que lê pendentes e grava confirmações.
+            maximo: Máximo de trechos a processar nesta execução.
+
+        Returns:
+            Quantidade de trechos confirmados.
+        """
         feitos = 0
         while feitos < maximo:
             with banco.exclusivo(db, "vetores:" + self.perfil):
@@ -119,7 +157,20 @@ class BuscaVetorial:
         return feitos
 
     def buscar(self, db: Conexao, consulta: str, recorte: Recorte, limite: int) -> list[Registro]:
-        """Filtra no índice e usa o Neon como fonte do texto e dos metadados."""
+        """Filtra no índice e usa o Neon como fonte do texto e dos metadados.
+
+        IDs encontrados no Pinecone podem desaparecer se o trecho correspondente for
+        substituído ou filtrado no banco.
+
+        Args:
+            db: Conexão que recupera os resultados no acervo.
+            consulta: Texto da pergunta ou consulta semântica.
+            recorte: Filtros de município e data.
+            limite: Máximo de resultados desejados.
+
+        Returns:
+            Registros dos trechos recuperados do Neon com pontuação vetorial.
+        """
         filtro: Registro = {}
         if recorte["municipio"]:
             filtro["municipio_id"] = {"$eq": recorte["municipio"]}
@@ -141,7 +192,19 @@ class BuscaVetorial:
 
 
 def combinar(lexicais: list[Registro], semanticos: list[Registro], limite: int) -> list[Registro]:
-    """Funde posições com RRF, sem misturar escalas de pontuação dos dois motores."""
+    """Funde posições com RRF, sem misturar escalas de pontuação dos dois motores.
+
+    Um mesmo ID contribui com sua posição em cada motor. O valor resultante serve para
+    ordenar, não para medir probabilidade.
+
+    Args:
+        lexicais: Ranking lexical, em ordem decrescente de relevância.
+        semanticos: Ranking semântico, também ordenado.
+        limite: Quantidade máxima de resultados após a fusão.
+
+    Returns:
+        Trechos ordenados pela soma ponderada das posições nos rankings.
+    """
     grupos: dict[str, Registro] = {}
     for origem, lista in (("lexical", lexicais), ("semantica", semanticos)):
         for posicao, row in enumerate(lista, 1):

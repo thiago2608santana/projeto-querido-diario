@@ -1,4 +1,8 @@
-"""Regressões da auditoria de coleta sem acessar serviços externos."""
+"""Regressões da auditoria de coleta sem acessar serviços externos.
+
+A coleta e o registro de eventos são simulados. Os casos conferem o estado da execução e a
+associação entre diagnósticos, edições e retentativas.
+"""
 
 import tempfile
 import unittest
@@ -17,10 +21,20 @@ from querido_diario.tipos import ResumoColeta
 
 
 class HistoricoTest(unittest.TestCase):
-    """Verifica a atribuição de sucessos, falhas e retentativas à execução correta."""
+    """Verifica a atribuição de sucessos, falhas e retentativas à execução correta.
+
+    A coleta e o registro de eventos são simulados. Os casos conferem o estado da execução e a
+    associação entre diagnósticos, edições e retentativas.
+    """
 
     def test_coleta_parcial_com_pdf_indisponivel(self) -> None:
-        """Confirma metadados e registra o erro do original separadamente."""
+        """Confirma metadados e registra o erro do original separadamente.
+
+        A coleta e o registro de eventos são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         db = MagicMock()
         db.execute.return_value.fetchone.return_value = None
         fonte = Mock()
@@ -50,7 +64,13 @@ class HistoricoTest(unittest.TestCase):
         self.assertEqual(resumo["execucao_id"], str(tarefa.id))
 
     def test_retentativa_listagem_recuperada(self) -> None:
-        """Um 503 seguido de página vazia mantém a retentativa sem falha final."""
+        """Um 503 seguido de página vazia mantém a retentativa sem falha final.
+
+        A coleta e o registro de eventos são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         avisar = Mock()
         respostas = iter(
             [httpx.Response(503), httpx.Response(200, json={"gazettes": [], "total_gazettes": 0})]
@@ -67,7 +87,13 @@ class HistoricoTest(unittest.TestCase):
         )
 
     def test_queda_do_postgres_ao_registrar_retentativa(self) -> None:
-        """Mostra onde a retentativa parou e preserva o primeiro erro do banco."""
+        """Mostra onde a retentativa parou e preserva o primeiro erro do banco.
+
+        A coleta e o registro de eventos são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         db = Mock()
         erro_original = psycopg.OperationalError("mensagem privada da conexão")
         db.execute.side_effect = [
@@ -99,7 +125,13 @@ class HistoricoTest(unittest.TestCase):
         self.assertNotIn("mensagem privada da conexão", mensagens)
 
     def test_interrupcao_encerra_a_execucao(self) -> None:
-        """Preserva a interrupção e marca o estado da operação."""
+        """Preserva a interrupção e marca o estado da operação.
+
+        A coleta e o registro de eventos são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         db = Mock()
         resumo: ResumoColeta = {"edicoes": 0, "pdfs": 0, "textos": 0, "falhas": 0}
         with self.assertRaises(KeyboardInterrupt), historico.registrar(db, "sync", {}, resumo):

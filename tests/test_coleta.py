@@ -1,4 +1,8 @@
-"""Regressões de integridade local e recuperação da coleta."""
+"""Regressões de integridade local e recuperação da coleta.
+
+Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste. As
+asserções observam o reaproveitamento do acervo e o progresso de cada lote.
+"""
 
 import argparse
 import tempfile
@@ -14,10 +18,20 @@ from querido_diario.tipos import EdicaoFonte, ResumoColeta
 
 
 class ColetaTest(unittest.TestCase):
-    """Confere o cache e preserva edições válidas em lotes parcialmente inválidos."""
+    """Confere o cache e preserva edições válidas em lotes parcialmente inválidos.
+
+    Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste. As
+    asserções observam o reaproveitamento do acervo e o progresso de cada lote.
+    """
 
     def test_cache_confere_hash_mesmo_com_tamanho_igual(self) -> None:
-        """Detecta corrupção de TXT e PDF mesmo sem alteração no tamanho."""
+        """Detecta corrupção de TXT e PDF mesmo sem alteração no tamanho.
+
+        Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         with tempfile.TemporaryDirectory() as pasta:
             raiz = Path(pasta)
             for prefixo, bruto in (
@@ -37,7 +51,13 @@ class ColetaTest(unittest.TestCase):
                     self.assertIsNone(_existente(raiz, registro, prefixo))
 
     def test_cache_rejeita_caminho_fora_do_acervo(self) -> None:
-        """Bloqueia referências relativas e links simbólicos que escapam da raiz."""
+        """Bloqueia referências relativas e links simbólicos que escapam da raiz.
+
+        Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         with tempfile.TemporaryDirectory() as pasta:
             externo = Path(pasta) / "fora.txt"
             externo.write_text("conteudo")
@@ -49,7 +69,13 @@ class ColetaTest(unittest.TestCase):
                     _existente(raiz, {"texto_caminho": caminho, "texto_sha256": "hash"}, "texto")
 
     def test_manifesto_invalido_nao_prepara_servicos(self) -> None:
-        """Valida o manifesto antes da migração SQL e da criação do cliente S3."""
+        """Valida o manifesto antes da migração SQL e da criação do cliente S3.
+
+        Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         with (
             tempfile.TemporaryDirectory() as pasta,
             patch("querido_diario.__main__.StoragePDF.do_ambiente") as storage,
@@ -64,7 +90,13 @@ class ColetaTest(unittest.TestCase):
             storage.assert_not_called()
 
     def test_edicao_invalida_nao_impede_proxima(self) -> None:
-        """Registra uma falha para a entrada inválida e continua com a edição válida."""
+        """Registra uma falha para a entrada inválida e continua com a edição válida.
+
+        Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         valida = {
             "territory_id": "3550308",
             "date": "2026-08-24",
@@ -84,7 +116,13 @@ class ColetaTest(unittest.TestCase):
         self.assertEqual(resumo, {"edicoes": 1, "pdfs": 0, "textos": 1, "falhas": 1})
 
     def test_nova_coleta_reutiliza_arquivos_e_trechos(self) -> None:
-        """Uma repetição com os mesmos metadados não baixa nem regrava a edição."""
+        """Uma repetição com os mesmos metadados não baixa nem regrava a edição.
+
+        Os casos combinam metadados da fonte, arquivos locais temporários e conexões de teste.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         row: EdicaoFonte = {
             "territory_id": "3550308",
             "date": "2026-08-24",

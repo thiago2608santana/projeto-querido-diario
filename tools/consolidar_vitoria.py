@@ -1,4 +1,8 @@
-"""Migração pontual e repetível das duas referências de Vitória de 02/01/2026."""
+"""Migração pontual e repetível das duas referências de Vitória de 02/01/2026.
+
+Ferramenta para um par identificado de referências da mesma edição. Opera em uma conexão
+fornecida pelo chamador e contabiliza os eventos transferidos à identidade canônica.
+"""
 
 import os
 from pathlib import Path
@@ -15,6 +19,14 @@ S3 = "cee03754c87b2301e999d00eca1ded7be842d79b24ee558b744791211379ffd2"
 
 def consolidar(db: Conexao) -> int:
     """Consolida o par fixo em uma transação e devolve o número de eventos movidos.
+
+    A alteração envolve um par conhecido de referências e é feita em uma única transação.
+
+    Args:
+        db: Conexão com o acervo onde os IDs fixos do par serão verificados.
+
+    Returns:
+        Quantidade de eventos associados movidos para a edição principal.
 
     Raises:
         ValueError: Identidade, arquivos, trechos ou dependências incompatíveis.

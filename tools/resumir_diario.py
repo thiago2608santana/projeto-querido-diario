@@ -1,4 +1,8 @@
-"""Resume o texto integral de uma edição com a API Responses da OpenAI."""
+"""Resume o texto integral de uma edição com a API Responses da OpenAI.
+
+Recebe texto integral de uma edição e prepara blocos para a API Responses. A saída reúne
+pontos selecionados e as passagens que os sustentam, com estatísticas sobre o processamento.
+"""
 
 import argparse
 import os
@@ -31,7 +35,13 @@ INSTRUCOES = (
 
 
 class PontoExtraido(BaseModel):
-    """Um ato e uma passagem literal que permite localizá-lo."""
+    """Um ato e uma passagem literal que permite localizá-lo.
+
+    Attributes:
+        tema: Categoria do assunto.
+        descricao: Descrição proposta para o ponto.
+        evidencia: Passagem literal que permite localizar o ponto.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -41,7 +51,11 @@ class PontoExtraido(BaseModel):
 
 
 class Extracao(BaseModel):
-    """Resultado de uma leitura direta do texto."""
+    """Resultado de uma leitura direta do texto.
+
+    Attributes:
+        pontos: Candidatos extraídos da passagem fornecida.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -49,7 +63,11 @@ class Extracao(BaseModel):
 
 
 class Selecao(BaseModel):
-    """IDs dos pontos mantidos, em ordem de relevância."""
+    """IDs dos pontos mantidos, em ordem de relevância.
+
+    Attributes:
+        ids: Identificadores escolhidos, em ordem de relevância.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -57,13 +75,24 @@ class Selecao(BaseModel):
 
 
 class Ponto(PontoExtraido):
-    """Ponto que preserva o bloco da evidência original."""
+    """Ponto que preserva o bloco da evidência original.
+
+    Attributes:
+        bloco: Número do bloco ao qual a passagem pertence.
+    """
 
     bloco: int
 
 
 class ResumoDiario(BaseModel):
-    """Principais pontos e informações sobre o processamento da edição."""
+    """Principais pontos e informações sobre o processamento da edição.
+
+    Attributes:
+        modelo: Modelo usado no resumo.
+        blocos: Quantidade de blocos processados.
+        linhas_removidas: Quantidade de linhas removidas na preparação.
+        pontos: Pontos finais com referências ao bloco e à evidência.
+    """
 
     modelo: str
     blocos: int
@@ -72,7 +101,16 @@ class ResumoDiario(BaseModel):
 
 
 def _limpar(texto: str) -> tuple[str, int]:
-    """Remove apenas repetições de linhas inteiras com formato conhecido de rodapé."""
+    """Remove apenas repetições de linhas inteiras com formato conhecido de rodapé.
+
+    Linhas só são removidas quando repetidas e reconhecidas como rodapé.
+
+    Args:
+        texto: Texto integral a preparar para o resumo.
+
+    Returns:
+        Texto limpo e quantidade de linhas descartadas.
+    """
     linhas = [linha.strip() for linha in texto.splitlines()]
     contagem = Counter(linhas)
     manter = []
@@ -87,7 +125,17 @@ def _limpar(texto: str) -> tuple[str, int]:
 
 
 def _blocos(texto: str, limite: int) -> list[str]:
-    """Divide por linhas e palavras, limitando os bytes UTF-8 de cada bloco."""
+    """Divide por linhas e palavras, limitando os bytes UTF-8 de cada bloco.
+
+    Tenta usar limites de linha ou palavra sem exceder o orçamento escolhido.
+
+    Args:
+        texto: Texto preparado para envio ao modelo.
+        limite: Tamanho máximo de cada bloco em bytes UTF-8.
+
+    Returns:
+        Blocos de texto na ordem original.
+    """
     blocos: list[str] = []
     linhas: list[str] = []
     tamanho = 0
@@ -114,7 +162,20 @@ def _blocos(texto: str, limite: int) -> list[str]:
 def _pedir[T: BaseModel](
     cliente: OpenAI, modelo: str, esquema: type[T], tarefa: str, dados: str
 ) -> T:
-    """Pede saída estruturada e sinaliza respostas incompletas ou recusadas."""
+    """Pede saída estruturada e sinaliza respostas incompletas ou recusadas.
+
+    Uma saída incompleta ou recusada é tratada como falha.
+
+    Args:
+        cliente: Cliente OpenAI usado para a chamada.
+        modelo: Modelo solicitado para a tarefa.
+        esquema: Classe Pydantic que descreve o formato esperado.
+        tarefa: Instrução específica da etapa de resumo.
+        dados: Dados textuais enviados ao modelo.
+
+    Returns:
+        Objeto validado pelo esquema de resposta.
+    """
     resposta = cliente.responses.create(
         model=modelo,
         instructions=f"{INSTRUCOES}\n\n{tarefa}",
@@ -140,7 +201,19 @@ def _pedir[T: BaseModel](
 
 
 def _extrair(cliente: OpenAI, modelo: str, bloco: str, numero: int) -> list[Ponto]:
-    """Extrai até oito pontos e verifica as citações no bloco de origem."""
+    """Extrai até oito pontos e verifica as citações no bloco de origem.
+
+    Só preserva como evidência passagem que pode ser localizada no texto.
+
+    Args:
+        cliente: Cliente usado para consultar o modelo.
+        modelo: Modelo usado para a extração.
+        bloco: Bloco de texto que serve de evidência.
+        numero: Identificador numérico do bloco.
+
+    Returns:
+        Pontos extraídos com citações verificadas e origem no bloco.
+    """
     extracao = _pedir(
         cliente,
         modelo,
@@ -172,7 +245,18 @@ def _extrair(cliente: OpenAI, modelo: str, bloco: str, numero: int) -> list[Pont
 
 
 def _consolidar(cliente: OpenAI, modelo: str, pontos: list[Ponto]) -> list[Ponto]:
-    """Seleciona pontos por ID, preservando as descrições e evidências originais."""
+    """Seleciona pontos por ID, preservando as descrições e evidências originais.
+
+    O modelo escolhe IDs para que as evidências e descrições originais permaneçam associadas.
+
+    Args:
+        cliente: Cliente usado para selecionar os pontos.
+        modelo: Modelo usado na seleção.
+        pontos: Pontos candidatos com referências já validadas.
+
+    Returns:
+        Pontos selecionados em ordem de relevância.
+    """
     registros = "\n".join(f"[{i}] {ponto.model_dump_json()}" for i, ponto in enumerate(pontos, 1))
     selecao = _pedir(
         cliente,
@@ -204,6 +288,8 @@ def resumir_diario(
 ) -> ResumoDiario:
     """Resume o texto integral de uma edição e retorna até oito pontos com evidência.
 
+    O texto é dividido e os limites são verificados antes da extração e da consolidação.
+
     Args:
         texto: Conteúdo de uma edição, de preferência o TXT integral e ordenado.
         cliente: Cliente OpenAI opcional, útil para reutilização e testes.
@@ -212,6 +298,9 @@ def resumir_diario(
         limpar_rodapes: Ativa a remoção conservadora de repetições conhecidas.
         bytes_por_bloco: Teto em bytes UTF-8 para cada bloco enviado na extração.
         max_blocos: Limite de blocos aceitos por edição, verificado antes da API.
+
+    Returns:
+        Resumo com modelo, estatísticas de processamento e pontos sustentados por evidência.
 
     Raises:
         ValueError: Entrada vazia, limites inválidos ou edição acima de max_blocos.
@@ -238,7 +327,18 @@ def resumir_diario(
 
 
 def _resumir_blocos(cliente: OpenAI, modelo: str, blocos: list[str]) -> list[Ponto]:
-    """Combina pares de resumos até obter uma lista final de tamanho limitado."""
+    """Combina pares de resumos até obter uma lista final de tamanho limitado.
+
+    Agrega os resultados de blocos sucessivos e faz reduções por pares para limitar a seleção.
+
+    Args:
+        cliente: Cliente OpenAI já configurado.
+        modelo: Modelo usado nas etapas de extração e seleção.
+        blocos: Blocos preparados do documento.
+
+    Returns:
+        Lista final de pontos com referência de origem.
+    """
     grupos = [
         pontos
         for numero, bloco in enumerate(blocos, 1)
@@ -254,7 +354,13 @@ def _resumir_blocos(cliente: OpenAI, modelo: str, blocos: list[str]) -> list[Pon
 
 
 def main() -> int:
-    """Lê o TXT local e escreve o resumo JSON na saída padrão."""
+    """Lê o TXT local e escreve o resumo JSON na saída padrão.
+
+    Lê o caminho da linha de comando e serializa o resultado em JSON.
+
+    Returns:
+        Código da execução da CLI de resumo.
+    """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("txt", type=Path)
     parser.add_argument("--modelo")

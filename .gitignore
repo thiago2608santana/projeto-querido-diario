@@ -12,6 +12,7 @@ wheels/
 # Credenciais locais e arquivos coletados
 .env
 .env.*
+!.env.example
 /data/acervo/
 .DS_Store
 

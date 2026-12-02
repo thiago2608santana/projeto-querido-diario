@@ -1,4 +1,8 @@
-"""Persistência do histórico operacional das coletas e dos envios de PDFs."""
+"""Persistência do histórico operacional das coletas e dos envios de PDFs.
+
+Recebe o contexto e os resultados de uma operação. Registra a execução, seus eventos e o
+estado final no Neon, além de preparar os registros consultados pelo painel e pela CLI.
+"""
 
 import logging
 import os
@@ -18,7 +22,11 @@ LOG = logging.getLogger("querido_diario")
 
 @dataclass
 class Execucao:
-    """Contexto de uma operação com eventos persistidos à medida que ela avança."""
+    """Contexto de uma operação com eventos persistidos à medida que ela avança.
+
+    A conexão e o UUID identificam a operação persistida. A etapa, a edição e o município
+    atuais dão contexto aos eventos e podem mudar conforme o processamento avança.
+    """
 
     db: Conexao
     id: UUID
@@ -28,7 +36,17 @@ class Execucao:
     municipio: str | None = None
 
     def retentativa(self, etapa: str, detalhe: str) -> None:
-        """Registra falha transitória sem incrementar o contador de falhas finais."""
+        """Registra falha transitória sem incrementar o contador de falhas finais.
+
+        Se o registro falhar no Postgres, o erro é anotado no log e propagado.
+
+        Args:
+            etapa: Etapa que solicitou nova tentativa.
+            detalhe: Descrição já filtrada da falha transitória.
+
+        Returns:
+            None. Associa o evento à edição e ao município em processamento.
+        """
         try:
             self.evento(etapa, "retentativa", self.edicao, self.municipio, detalhe)
         except psycopg.Error as exc:
@@ -50,7 +68,22 @@ class Execucao:
         *,
         origem_id: str | None = None,
     ) -> None:
-        """Registra uma ocorrência na transação atual, inclusive antes de existir a edição."""
+        """Registra uma ocorrência na transação atual, inclusive antes de existir a edição.
+
+        Usa a transação corrente para manter coerência com mudanças registradas junto ao
+        evento.
+
+        Args:
+            etapa: Etapa do pipeline.
+            resultado: Resultado registrado para a ocorrência.
+            edicao: ID de edição opcional, mesmo antes de persistir a edição.
+            municipio: Código do município associado, quando conhecido.
+            detalhe: Diagnóstico opcional apropriado para o histórico.
+            origem_id: ID opcional da referência de origem.
+
+        Returns:
+            None. Insere um evento associado à execução.
+        """
         self.db.execute(
             """INSERT INTO querido_diario.eventos_execucao
                (execucao_id, etapa, resultado, edicao_id, municipio_id, detalhe, edicao_origem_id)
@@ -63,7 +96,19 @@ class Execucao:
 def registrar(
     db: Conexao, operacao: str, parametros: Registro, resumo: ResumoColeta | ResumoEnvio
 ) -> Iterator[Execucao]:
-    """Abre o histórico antes do trabalho e registra seu encerramento quando possível."""
+    """Abre o histórico antes do trabalho e registra seu encerramento quando possível.
+
+    Inclui o ID no resumo e tenta fechar a execução com o estado e os contadores ao sair.
+
+    Args:
+        db: Conexão que escreve o histórico.
+        operacao: Nome da operação executada.
+        parametros: Parâmetros seguros para persistência em JSON.
+        resumo: Dicionário de contadores atualizado pelo pipeline em execução.
+
+    Yields:
+        Contexto da operação que fornece o ID e permite registrar eventos.
+    """
     tarefa = Execucao(db, uuid4())
     origem = "streamlit" if os.getenv("QD_ORIGEM_EXECUCAO") == "streamlit" else "cli"
     db.execute(
@@ -114,7 +159,17 @@ def registrar(
 
 
 def consultar(db: Conexao, identificador: UUID | None) -> Registro:
-    """Lista as 50 operações recentes ou todos os eventos de uma execução."""
+    """Lista as 50 operações recentes ou todos os eventos de uma execução.
+
+    Um UUID não encontrado resulta em ValueError.
+
+    Args:
+        db: Conexão de leitura do histórico.
+        identificador: UUID da execução ou None para listar as mais recentes.
+
+    Returns:
+        Dicionário com uma lista de execuções ou com a execução selecionada e seus eventos.
+    """
     if identificador is None:
         return {
             "execucoes": db.execute(

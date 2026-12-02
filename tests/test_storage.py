@@ -1,4 +1,8 @@
-"""Testa o reenvio de PDFs e a confirmação no Postgres sem serviços externos."""
+"""Testa o reenvio de PDFs e a confirmação no Postgres sem serviços externos.
+
+Os casos usam PDFs temporários, referências conhecidas e clientes simulados. As asserções
+verificam integridade, idempotência e momento da confirmação.
+"""
 
 import hashlib
 import unittest
@@ -14,10 +18,20 @@ from querido_diario.storage import StoragePDF, enviar_edicao
 
 
 class StorageTest(unittest.TestCase):
-    """Verifica integridade e confirmação de uploads sem acessar o bucket."""
+    """Verifica integridade e confirmação de uploads sem acessar o bucket.
+
+    Os casos usam PDFs temporários, referências conhecidas e clientes simulados. As asserções
+    verificam integridade, idempotência e momento da confirmação.
+    """
 
     def test_tamanho_independe_da_posicao_apos_hash(self) -> None:
-        """Obtém o tamanho pelo descritor mesmo se o cálculo do hash reposicionar a leitura."""
+        """Obtém o tamanho pelo descritor mesmo se o cálculo do hash reposicionar a leitura.
+
+        Os casos usam PDFs temporários, referências conhecidas e clientes simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         bruto = b"%PDF-1.7\nPDF de teste"
         checksum = hashlib.sha256(bruto).hexdigest()
         client = Mock()
@@ -26,7 +40,17 @@ class StorageTest(unittest.TestCase):
         )
 
         def digest(arquivo: Any, algoritmo: str) -> Any:
-            """Simula um cálculo de hash que deixa o descritor no início do arquivo."""
+            """Simula um cálculo de hash que deixa o descritor no início do arquivo.
+
+            O cenário expõe dependências indevidas da posição do arquivo após calcular o hash.
+
+            Args:
+                arquivo: Arquivo aberto usado na simulação do hash.
+                algoritmo: Algoritmo solicitado pelo chamador.
+
+            Returns:
+                Resultado de hash usado no teste, com o descritor reposicionado.
+            """
             resultado = hashlib.new(algoritmo, arquivo.read())
             arquivo.seek(0)
             return resultado
@@ -38,7 +62,13 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(client.put_object.call_args.kwargs["ContentLength"], len(bruto))
 
     def test_envia_pdf_e_reaproveita_objeto_pelo_checksum(self) -> None:
-        """Envia os bytes corretos e reaproveita a confirmação remota compatível."""
+        """Envia os bytes corretos e reaproveita a confirmação remota compatível.
+
+        Os casos usam PDFs temporários, referências conhecidas e clientes simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         bruto = b"%PDF-1.7\nPDF de teste"
         checksum = hashlib.sha256(bruto).hexdigest()
         client = Mock()
@@ -48,7 +78,16 @@ class StorageTest(unittest.TestCase):
         ]
 
         def put(**params: Any) -> None:
-            """Inspeciona o corpo e os metadados que seriam enviados ao S3."""
+            """Inspeciona o corpo e os metadados que seriam enviados ao S3.
+
+            A chamada é validada sem fazer gravação no bucket.
+
+            Args:
+                params: Argumentos nomeados capturados na solicitação de upload.
+
+            Returns:
+                None. Confere os argumentos de upload capturados pelo mock.
+            """
             self.assertEqual(params["Body"].read(), bruto)
             self.assertEqual(params["ContentLength"], len(bruto))
             self.assertEqual(params["ContentType"], "application/pdf")
@@ -64,7 +103,13 @@ class StorageTest(unittest.TestCase):
         client.put_object.assert_called_once()
 
     def test_falha_na_copia_nao_confirma_referencia(self) -> None:
-        """Deixa o PDF pendente quando o upload falha e confirma na repetição."""
+        """Deixa o PDF pendente quando o upload falha e confirma na repetição.
+
+        Os casos usam PDFs temporários, referências conhecidas e clientes simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         storage = Mock(destino=("https://example.com", "diarios"))
         storage.enviar.side_effect = TimeoutError()
         row = {

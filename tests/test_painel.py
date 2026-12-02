@@ -1,4 +1,8 @@
-"""Regressões do controlador local e dos filtros usados pelo painel."""
+"""Regressões do controlador local e dos filtros usados pelo painel.
+
+Os dados de entrada representam escolhas e argumentos do usuário ou estados de processos
+simulados. Os casos conferem as saídas oferecidas pelo painel e seus validadores.
+"""
 
 import unittest
 from datetime import date
@@ -9,10 +13,21 @@ from querido_diario.capitais import CAPITAIS, rotulo_municipio
 
 
 class PainelTest(unittest.TestCase):
-    """Valida o painel sem iniciar subprocessos ou acessar serviços."""
+    """Valida o painel sem iniciar subprocessos ou acessar serviços.
+
+    Os dados de entrada representam escolhas e argumentos do usuário ou estados de processos
+    simulados. Os casos conferem as saídas oferecidas pelo painel e seus validadores.
+    """
 
     def test_capitais_e_codigos_manuais_sem_duplicatas(self) -> None:
-        """Combina os códigos selecionados preservando a ordem e o formato IBGE."""
+        """Combina os códigos selecionados preservando a ordem e o formato IBGE.
+
+        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
+        processos simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         self.assertEqual(len(CAPITAIS), 27)
         self.assertEqual(
             codigos("3550308 3106200,3550308\n3509502", True), ["3550308", "3106200", "3509502"]
@@ -23,7 +38,14 @@ class PainelTest(unittest.TestCase):
                 codigos(valor, True)
 
     def test_datas_opcionais_e_invertidas(self) -> None:
-        """Transforma apenas datas preenchidas e rejeita intervalos invertidos."""
+        """Transforma apenas datas preenchidas e rejeita intervalos invertidos.
+
+        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
+        processos simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         dia = date(2026, 8, 24)
         self.assertEqual(datas(None, dia), ["--fim", "2026-08-24"])
         self.assertEqual(datas(None, None), [])
@@ -31,7 +53,14 @@ class PainelTest(unittest.TestCase):
             datas(dia, date(2026, 8, 23))
 
     def test_controlador_nao_aceita_duas_execucoes(self) -> None:
-        """Rejeita uma nova execução enquanto o subprocesso anterior está ativo."""
+        """Rejeita uma nova execução enquanto o subprocesso anterior está ativo.
+
+        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
+        processos simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         painel = Execucao()
         self.addCleanup(painel.pasta.cleanup)
         with patch("app.subprocess.Popen") as iniciar:
@@ -45,7 +74,14 @@ class PainelTest(unittest.TestCase):
             self.assertTrue(painel.cancelada)
 
     def test_resultado_invalido_nao_quebra_painel(self) -> None:
-        """Trata JSON escalar ou malformado como ausência de resumo, mantendo o log."""
+        """Trata JSON escalar ou malformado como ausência de resumo, mantendo o log.
+
+        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
+        processos simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         painel = Execucao()
         self.addCleanup(painel.pasta.cleanup)
         painel.processo = Mock()

@@ -1,4 +1,8 @@
-"""Registra cada edição e gera trechos pesquisáveis a partir do melhor texto disponível."""
+"""Registra cada edição e gera trechos pesquisáveis a partir do melhor texto disponível.
+
+Recebe registros da fonte e referências do acervo. Valida identidade, reaproveita arquivos
+íntegros, baixa o que falta, prepara trechos e registra a situação de cada edição.
+"""
 
 import hashlib
 import logging
@@ -29,6 +33,8 @@ def dividir(texto: str) -> Iterator[str]:
     Normaliza espaços e evita começar a margem no meio de uma palavra. A ordem
     produzida é a do texto, não a numeração de páginas do documento original.
 
+    A sobreposição preserva contexto junto aos pontos de corte para uso na busca.
+
     Args:
         texto: Conteúdo integral obtido do TXT ou da extração do PDF.
 
@@ -50,7 +56,18 @@ def dividir(texto: str) -> Iterator[str]:
 
 
 def chave_edicao(row: EdicaoFonte) -> str:
-    """Distingue reedições por checksum ou, quando ausente, por URL."""
+    """Distingue reedições por checksum ou, quando ausente, por URL.
+
+    O mesmo município e a mesma data podem ter IDs diferentes se a origem indicar arquivos ou
+    edições distintos.
+
+    Args:
+        row: Registro da fonte com município, data, número, indicador de edição extra e
+            referência ou checksum.
+
+    Returns:
+        ID SHA-256 estável da identidade da edição.
+    """
     material = "\n".join(
         str(v or "")
         for v in (
@@ -69,6 +86,15 @@ def referencia_https(row: EdicaoFonte) -> EdicaoFonte:
 
     Preserva município, data, número, indicador de edição extra e checksum usados
     na identidade. A entrada original continua disponível para auditoria.
+
+    A conversão se limita ao padrão de migração conhecido. Campos extras permanecem
+    disponíveis.
+
+    Args:
+        row: Registro validado recebido da API ou de um manifesto.
+
+    Returns:
+        Registro com referências normalizadas para HTTPS nos casos reconhecidos.
     """
     prefixo = "s3://okbr-qd-migration/"
     url = row["url"]
@@ -90,7 +116,18 @@ def _existente(
     anterior: Registro,
     prefixo: Literal["original", "texto"],
 ) -> Arquivo | None:
-    """Reutiliza somente arquivos dentro do acervo cujo SHA-256 confere."""
+    """Reutiliza somente arquivos dentro do acervo cujo SHA-256 confere.
+
+    A localização e o SHA-256 são conferidos antes de reutilizar os bytes.
+
+    Args:
+        raiz: Raiz em que o arquivo precisa estar contido.
+        anterior: Metadados da edição lida antes do reprocessamento.
+        prefixo: Prefixo que indica quais campos de arquivo consultar.
+
+    Returns:
+        Arquivo verificado ou None quando não há referência local reutilizável.
+    """
     caminho = anterior.get(prefixo + "_caminho")
     checksum = anterior.get(prefixo + "_sha256")
     if not caminho or not checksum:
@@ -123,7 +160,21 @@ def _baixar(
     texto: bool,
     erros: list[str],
 ) -> Arquivo | None:
-    """Registra falhas transitórias; arquivos 404/410 permanecem como ausentes."""
+    """Registra falhas transitórias; arquivos 404/410 permanecem como ausentes.
+
+    As respostas 404 e 410 deixam o arquivo indisponível. Os demais erros HTTP
+    ou de validação geram um diagnóstico para a edição.
+
+    Args:
+        fonte: Cliente de download da fonte.
+        url: URL indicada para o arquivo, se informada.
+        raiz: Pasta de destino no acervo.
+        texto: Indica se o arquivo é um TXT.
+        erros: Lista de diagnósticos atualizada em caso de falha registrada.
+
+    Returns:
+        Arquivo baixado ou None quando indisponível.
+    """
     if not url:
         return None
     try:
@@ -144,7 +195,19 @@ def _docling(
     original: Arquivo,
     erros: list[str],
 ) -> Arquivo | None:
-    """Extrai Markdown do PDF e registra falha sem descartar os metadados."""
+    """Extrai Markdown do PDF e registra falha sem descartar os metadados.
+
+    A coleta chama essa etapa quando há um PDF local e o TXT da fonte está indisponível.
+
+    Args:
+        converter: Conversor Docling já configurado.
+        raiz: Pasta do acervo onde a saída será armazenada.
+        original: Referência do PDF local a converter.
+        erros: Lista em que serão anotadas falhas de conversão.
+
+    Returns:
+        Arquivo de texto extraído ou None se não houver conversão concluída.
+    """
     try:
         resultado = converter.convert(raiz / original.caminho)
         texto = resultado.document.export_to_markdown()
@@ -171,6 +234,9 @@ def coletar_edicao(
     Falhas de download preservam referências e trechos anteriores. Os arquivos
     são publicados antes da transação SQL; uma repetição reutiliza seu checksum.
 
+    O cache só é aproveitado depois de verificar caminho e hash. Trechos e metadados mantêm a
+    mesma identidade.
+
     Args:
         db: Conexão com esquema preparado e bloqueio da edição ativo.
         fonte: Cliente para baixar os arquivos autorizados.
@@ -180,7 +246,7 @@ def coletar_edicao(
         alternativa: Prefere os metadados HTTPS já gravados ao revisitar uma referência S3.
 
     Returns:
-        Disponibilidade local do PDF e do texto e etapas que falharam.
+        Ação aplicada à edição, disponibilidade local do PDF e do texto e etapas que falharam.
 
     Raises:
         ValueError: Edição inválida ou caminho registrado fora do acervo.

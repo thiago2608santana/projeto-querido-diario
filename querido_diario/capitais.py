@@ -1,6 +1,9 @@
 """Códigos das capitais na tabela oficial de municípios do IBGE.
 
 Fonte: https://www.ibge.gov.br/explica/codigos-dos-municipios.php
+
+A tabela liga códigos IBGE a rótulos com nome e UF. A formatação é usada no painel e no agente
+para manter os mesmos identificadores entre seleção e apresentação.
 """
 
 CAPITAIS: dict[str, str] = {
@@ -35,6 +38,16 @@ CAPITAIS: dict[str, str] = {
 
 
 def rotulo_municipio(codigo: str) -> str:
-    """Mostra a capital quando conhecida, com o código sempre visível."""
+    """Mostra a capital quando conhecida, com o código sempre visível.
+
+    Resgata a grafia e a UF da lista local, sem consultar a API.
+
+    Args:
+        codigo: Código IBGE apresentado como texto.
+
+    Returns:
+        Rótulo com nome da capital e código quando conhecido. Para qualquer outro município,
+        mostra o código com prefixo IBGE.
+    """
     nome = CAPITAIS.get(codigo)
     return f"{nome} · {codigo}" if nome else f"IBGE {codigo}"

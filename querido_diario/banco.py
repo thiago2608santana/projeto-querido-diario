@@ -1,4 +1,9 @@
-"""Persistência no Neon e busca lexical dos trechos em português."""
+"""Persistência no Neon e busca lexical dos trechos em português.
+
+Recebe conexões Psycopg e parâmetros tipados para ler ou gravar o acervo. As consultas de
+recuperação devolvem registros com referências à edição. As operações de gravação coordenam
+metadados, trechos e confirmações.
+"""
 
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -22,13 +27,32 @@ REFERENCIA = """
 
 
 def conectar(dsn: str) -> Conexao:
-    """Aceita URLs do Neon e o prefixo postgres do dialeto Psycopg no SQLAlchemy."""
+    """Aceita URLs do Neon e o prefixo postgres do dialeto Psycopg no SQLAlchemy.
+
+    O chamador controla o fechamento e usa transações explícitas quando precisa agrupar
+    operações.
+
+    Args:
+        dsn: DSN PostgreSQL vindo da configuração local.
+
+    Returns:
+        Conexão Psycopg com resultados em dicionários, em autocommit.
+    """
     dsn = dsn.replace("postgresql+psycopg://", "postgresql://", 1)
     return psycopg.connect(dsn, connect_timeout=15, autocommit=True, row_factory=dict_row)
 
 
 def iniciar(db: Conexao) -> None:
-    """Cria as tabelas em uma transação, sem tocar em outros esquemas."""
+    """Cria as tabelas em uma transação, sem tocar em outros esquemas.
+
+    A inicialização é transacional e mantém o esquema dedicado do projeto.
+
+    Args:
+        db: Conexão usada para aplicar o esquema do projeto.
+
+    Returns:
+        None. Aplica as definições SQL no Postgres.
+    """
     with db.transaction():
         db.execute(SCHEMA.read_text(encoding="utf-8"), prepare=False)
 
@@ -36,6 +60,8 @@ def iniciar(db: Conexao) -> None:
 @contextmanager
 def exclusivo(db: Conexao, tarefa: str) -> Iterator[None]:
     """Mantém um bloqueio transacional, compatível com o pooler do Neon.
+
+    Operações concorrentes para a mesma identidade são rejeitadas.
 
     Args:
         db: Conexão usada também nas operações protegidas pelo bloqueio.
@@ -61,12 +87,17 @@ def exclusivo(db: Conexao, tarefa: str) -> Iterator[None]:
 def salvar(db: Conexao, registro: Registro, trechos: Sequence[Trecho] | None) -> None:
     """Atualiza metadados e substitui trechos na mesma transação quando necessário.
 
+    Os metadados e os trechos pertencentes à mesma edição são atualizados de forma atômica.
+
     Args:
         db: Conexão com o esquema já preparado.
         registro: Colunas da edição, incluindo metadados serializáveis em JSONB.
         trechos: Novos trechos ordenados; ``None`` preserva os existentes e uma
             sequência vazia os remove. A troca elimina confirmações de vetores
             no Neon por cascata, mas não remove vetores remotos do Pinecone.
+
+    Returns:
+        None. Persiste edição e eventuais mudanças nos trechos.
 
     Raises:
         psycopg.Error: Falha de persistência; metadados e trechos são revertidos juntos.
@@ -113,7 +144,18 @@ def salvar(db: Conexao, registro: Registro, trechos: Sequence[Trecho] | None) ->
 
 
 def filtros(municipio: str | None, inicio: date | None, fim: date | None) -> Recorte:
-    """Fornece filtros tipados compartilhados entre busca lexical e vetorial."""
+    """Fornece filtros tipados compartilhados entre busca lexical e vetorial.
+
+    A representação é reutilizada nas consultas lexical e vetorial.
+
+    Args:
+        municipio: Código IBGE opcional.
+        inicio: Data inicial inclusiva, se fornecida.
+        fim: Data final inclusiva, se fornecida.
+
+    Returns:
+        Recorte tipado com município e limites de publicação.
+    """
     return {"municipio": municipio, "inicio": inicio, "fim": fim}
 
 
@@ -125,7 +167,19 @@ RECORTE = """
 
 
 def lexical(db: Conexao, consulta: str, recorte: Recorte, limite: int) -> list[Registro]:
-    """Classifica com ts_rank_cd e extrai evidência só dos resultados finais."""
+    """Classifica com ts_rank_cd e extrai evidência só dos resultados finais.
+
+    A evidência curta é selecionada depois de ordenar e limitar os candidatos.
+
+    Args:
+        db: Conexão que acessa os trechos no Neon.
+        consulta: Termos pesquisados pela configuração de texto em português.
+        recorte: Filtros inclusivos de município e datas.
+        limite: Número máximo de trechos retornados.
+
+    Returns:
+        Trechos ordenados por relevância com pontuação, evidência e campos de referência.
+    """
     return db.execute(
         f"""
         WITH q AS (SELECT websearch_to_tsquery('pg_catalog.portuguese', %(consulta)s) AS termo),
@@ -147,7 +201,18 @@ def lexical(db: Conexao, consulta: str, recorte: Recorte, limite: int) -> list[R
 
 
 def recuperar(db: Conexao, ids: list[str], recorte: Recorte) -> dict[str, Registro]:
-    """Recupera texto e citações no Neon e descarta IDs que já não existem."""
+    """Recupera texto e citações no Neon e descarta IDs que já não existem.
+
+    Um ID removido ou fora do recorte simplesmente fica ausente do mapa.
+
+    Args:
+        db: Conexão que lê trechos e dados da edição.
+        ids: IDs de trechos a recuperar.
+        recorte: Filtros de município e datas que também devem valer no Postgres.
+
+    Returns:
+        Mapa por ID de trecho, com texto integral e metadados das edições correspondentes.
+    """
     if not ids:
         return {}
     rows = db.execute(
@@ -162,7 +227,18 @@ def recuperar(db: Conexao, ids: list[str], recorte: Recorte) -> dict[str, Regist
 
 
 def pendentes(db: Conexao, perfil: str, limite: int) -> list[Registro]:
-    """Seleciona trechos que ainda não tiveram upsert confirmado neste perfil."""
+    """Seleciona trechos que ainda não tiveram upsert confirmado neste perfil.
+
+    A seleção depende do perfil, portanto o estado de outro modelo não confirma esses trechos.
+
+    Args:
+        db: Conexão de consulta ao acervo.
+        perfil: Identificador do perfil de indexação.
+        limite: Tamanho máximo do lote.
+
+    Returns:
+        Trechos ainda sem confirmação para aquele perfil.
+    """
     return db.execute(
         """
         SELECT t.id, t.texto, e.municipio_id, e.publicada_em
@@ -176,7 +252,18 @@ def pendentes(db: Conexao, perfil: str, limite: int) -> list[Registro]:
 
 
 def confirmar(db: Conexao, perfil: str, ids: list[str]) -> None:
-    """Registra sucesso sem erro se um trecho tiver sido substituído neste intervalo."""
+    """Registra sucesso sem erro se um trecho tiver sido substituído neste intervalo.
+
+    IDs removidos entre a leitura e a confirmação não bloqueiam o lote.
+
+    Args:
+        db: Conexão que registra as confirmações.
+        perfil: Identificador do perfil de indexação.
+        ids: IDs dos trechos cujo envio externo foi bem-sucedido.
+
+    Returns:
+        None. Persiste as confirmações dos trechos que continuam no banco.
+    """
     with db.transaction(), db.cursor() as cursor:
         cursor.executemany(
             """
@@ -189,7 +276,17 @@ def confirmar(db: Conexao, perfil: str, ids: list[str]) -> None:
 
 
 def pdf_para_envio(db: Conexao, edicao_id: str) -> Registro | None:
-    """Busca a referência local e o estado da última cópia confirmada."""
+    """Busca a referência local e o estado da última cópia confirmada.
+
+    O registro inclui a referência local e os dados da cópia anteriormente confirmada.
+
+    Args:
+        db: Conexão que lê os metadados de arquivos.
+        edicao_id: Identificador da edição.
+
+    Returns:
+        Metadados para avaliar o envio do PDF, ou None se a edição não existir.
+    """
     return db.execute(
         """
         SELECT pdf_disponivel, original_caminho, original_sha256, pdf_storage_endpoint,
@@ -208,7 +305,21 @@ def pdfs_pendentes(
     depois: str,
     limite: int,
 ) -> list[Registro]:
-    """Pagina por ID para que uma falha não impeça o envio das demais edições."""
+    """Pagina por ID para que uma falha não impeça o envio das demais edições.
+
+    A paginação permite passar por um candidato com falha sem bloquear os demais.
+
+    Args:
+        db: Conexão que lê candidatos ao envio.
+        endpoint: Endpoint esperado do armazenamento.
+        bucket: Bucket de destino.
+        recorte: Filtros inclusivos de município e data.
+        depois: Cursor de paginação. Apenas IDs posteriores a ele são considerados.
+        limite: Número máximo de edições da página.
+
+    Returns:
+        Candidatos pendentes em ordem de ID.
+    """
     return db.execute(
         f"""
         SELECT e.id FROM querido_diario.edicoes e
@@ -230,7 +341,22 @@ def confirmar_pdf(
     key: str,
     checksum: str,
 ) -> None:
-    """Registra a cópia somente após a confirmação pelo Object Storage."""
+    """Registra a cópia somente após a confirmação pelo Object Storage.
+
+    O chamador deve confirmar o envio ou a existência do objeto antes de registrar a
+    referência.
+
+    Args:
+        db: Conexão que registra a referência.
+        edicao_id: ID da edição confirmada.
+        endpoint: Endpoint do armazenamento remoto.
+        bucket: Bucket que contém o PDF.
+        key: Chave do objeto no bucket.
+        checksum: SHA-256 associado ao objeto confirmado.
+
+    Returns:
+        None. Atualiza os metadados da cópia remota vinculada ao PDF.
+    """
     db.execute(
         """
         UPDATE querido_diario.edicoes
@@ -243,7 +369,16 @@ def confirmar_pdf(
 
 
 def catalogo_por_uf(db: Conexao) -> dict[str, int]:
-    """Conta as edições de cada UF, agrupando registros sem sigla na chave vazia."""
+    """Conta as edições de cada UF, agrupando registros sem sigla na chave vazia.
+
+    A contagem inclui edições que têm somente metadados.
+
+    Args:
+        db: Conexão de leitura do catálogo.
+
+    Returns:
+        Totais de edições por sigla. A chave vazia agrupa edições sem UF.
+    """
     rows = db.execute("""
         SELECT coalesce(upper(trim(uf)), '') AS estado, count(*) AS total
         FROM querido_diario.edicoes GROUP BY 1 ORDER BY 1
@@ -252,7 +387,19 @@ def catalogo_por_uf(db: Conexao) -> dict[str, int]:
 
 
 def listar_catalogo(db: Conexao, uf: str | None, pagina: int, tamanho: int = 25) -> list[Registro]:
-    """Lê uma página ordenada por publicação e ID; None inclui todas as UFs."""
+    """Lê uma página ordenada por publicação e ID; None inclui todas as UFs.
+
+    A ordem secundária por ID permite distinguir edições com a mesma data.
+
+    Args:
+        db: Conexão que acessa as edições.
+        uf: UF a filtrar, None para todas ou string vazia para sem UF.
+        pagina: Número da página, começando em um.
+        tamanho: Máximo de edições por página.
+
+    Returns:
+        Edições ordenadas pela data da publicação e pelo ID, com campos de catálogo e storage.
+    """
     if pagina < 1 or not 1 <= tamanho <= 100:
         raise ValueError("Página ou tamanho inválido.")
     return db.execute(
@@ -269,7 +416,18 @@ def listar_catalogo(db: Conexao, uf: str | None, pagina: int, tamanho: int = 25)
 
 
 def resolver_referencia(db: Conexao, origem: str, esperada: str) -> str:
-    """Confere o destino já registrado antes de bloquear a edição principal."""
+    """Confere o destino já registrado antes de bloquear a edição principal.
+
+    Uma associação incompatível com o destino esperado é tratada como erro.
+
+    Args:
+        db: Conexão que consulta os vínculos existentes.
+        origem: ID derivado da referência de origem.
+        esperada: ID canônico esperado para a edição.
+
+    Returns:
+        Identidade principal que deve ser usada para processamento.
+    """
     ref = db.execute(
         "SELECT edicao_id FROM querido_diario.referencias_edicao WHERE origem_id=%s", (origem,)
     ).fetchone()
@@ -279,7 +437,19 @@ def resolver_referencia(db: Conexao, origem: str, esperada: str) -> str:
 
 
 def registrar_referencia(db: Conexao, origem: str, destino: str, dados: EdicaoFonte) -> None:
-    """Guarda o ID antigo e o registro bruto na transação da edição principal."""
+    """Guarda o ID antigo e o registro bruto na transação da edição principal.
+
+    O vínculo permite reprocessar referências legadas sem duplicar a edição canônica.
+
+    Args:
+        db: Conexão da transação da edição principal.
+        origem: ID legado ou alternativo.
+        destino: ID principal da edição.
+        dados: Dados brutos que deram origem à associação.
+
+    Returns:
+        None. Persiste a referência de origem.
+    """
     db.execute(
         """INSERT INTO querido_diario.referencias_edicao (origem_id,edicao_id,metadados)
                   VALUES (%s,%s,%s) ON CONFLICT (origem_id) DO NOTHING""",

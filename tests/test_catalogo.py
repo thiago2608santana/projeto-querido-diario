@@ -1,4 +1,8 @@
-"""Valida a seleção de diários e a leitura de PDFs sem usar serviços externos."""
+"""Valida a seleção de diários e a leitura de PDFs sem usar serviços externos.
+
+Os registros do banco e os objetos de armazenamento são simulados. Os casos conferem o
+comportamento da paginação, a elegibilidade de downloads e a integridade dos bytes.
+"""
 
 import hashlib
 import unittest
@@ -15,7 +19,13 @@ from querido_diario.tipos import Registro
 
 
 def edicao() -> Registro:
-    """Cria uma edição com referência confirmada ao PDF de teste."""
+    """Cria uma edição com referência confirmada ao PDF de teste.
+
+    A fábrica fornece a mesma base para conferir filtro por UF e preparo de download.
+
+    Returns:
+        Registro de Vitória com metadados e referência de storage coerentes.
+    """
     checksum = hashlib.sha256(b"%PDF-teste").hexdigest()
     return dict(
         id="a" * 64,
@@ -36,10 +46,20 @@ def edicao() -> Registro:
 
 
 class CatalogoTest(unittest.TestCase):
-    """Verifica navegação, isolamento do destino e integridade do download."""
+    """Verifica navegação, isolamento do destino e integridade do download.
+
+    Os registros do banco e os objetos de armazenamento são simulados. Os casos conferem o
+    comportamento da paginação, a elegibilidade de downloads e a integridade dos bytes.
+    """
 
     def test_download_valida_destino_referencia_e_conteudo(self) -> None:
-        """Rejeita referências obsoletas e arquivos trocados e fecha o corpo recebido."""
+        """Rejeita referências obsoletas e arquivos trocados e fecha o corpo recebido.
+
+        Os registros do banco e os objetos de armazenamento são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         row = edicao()
         cliente = Mock()
         storage = StoragePDF(cliente, "https://s3.test", "diarios")
@@ -65,7 +85,13 @@ class CatalogoTest(unittest.TestCase):
         self.assertFalse(copia_confirmada({**row, "pdf_disponivel": False}))
 
     def test_painel_filtra_pagina_e_baixa_apenas_ao_selecionar(self) -> None:
-        """Exercita o formulário real com consultas e storage simulados."""
+        """Exercita o formulário real com consultas e storage simulados.
+
+        Os registros do banco e os objetos de armazenamento são simulados.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         with (
             patch.dict("os.environ", {"DATABASE_URL": "teste"}),
             patch("querido_diario.banco.conectar", return_value=nullcontext(Mock())),
@@ -74,7 +100,26 @@ class CatalogoTest(unittest.TestCase):
             patch.object(StoragePDF, "do_ambiente") as configurar,
         ):
             tela = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
-            tela.radio[0].set_value("Diários no Neon").run()
+            listar.assert_not_called()
+            abas = [aba.label for aba in tela.tabs]
+            self.assertEqual(
+                abas,
+                [
+                    "📥 Coletar edições",
+                    "📤 Enviar PDFs pendentes",
+                    "🕘 Histórico",
+                    "🗞️ Diários Neon",
+                    "💬 Pergunte aos diários",
+                ],
+            )
+            self.assertEqual(tela.tabs[0].button[0].label, "Iniciar coleta")
+            for indice, botao in ((1, "Enviar PDFs"), (2, "Consultar histórico")):
+                tela.session_state["operacao"] = abas[indice]
+                tela.run()
+                self.assertEqual(tela.tabs[indice].button[0].label, botao)
+                listar.assert_not_called()
+            tela.session_state["operacao"] = abas[3]
+            tela.run()
             self.assertEqual(listar.call_args.args[1:], (None, 1, 25))
             tela.selectbox[0].select("ES").run()
             tela.number_input[0].set_value(2).run()

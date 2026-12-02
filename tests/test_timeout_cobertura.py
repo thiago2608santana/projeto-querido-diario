@@ -1,4 +1,8 @@
-"""Verifica timeout configurável e distinção entre indisponibilidade e ausência de dados."""
+"""Verifica timeout configurável e distinção entre indisponibilidade e ausência de dados.
+
+O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa. Os testes
+verificam aplicação dos limites e preservação do diagnóstico de cobertura.
+"""
 
 import argparse
 import os
@@ -12,21 +16,47 @@ from querido_diario.__main__ import cobertura
 
 
 class TimeoutCoberturaTest(unittest.TestCase):
-    """Exercita cobertura com transporte HTTP simulado, sem banco ou rede."""
+    """Exercita cobertura com transporte HTTP simulado, sem banco ou rede.
+
+    O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa. Os
+    testes verificam aplicação dos limites e preservação do diagnóstico de cobertura.
+    """
 
     def argumentos(self) -> argparse.Namespace:
-        """Fornece um município e um período inclusivo para as duas consultas."""
+        """Fornece um município e um período inclusivo para as duas consultas.
+
+        As duas consultas da cobertura compartilham o mesmo código IBGE.
+
+        Returns:
+            Namespace para executar a cobertura de um município em um recorte fixo.
+        """
         return argparse.Namespace(
             municipio=["5208707"], inicio=date(2026, 11, 1), fim=date(2026, 11, 3)
         )
 
     def test_padrao_e_valor_personalizado(self) -> None:
-        """Aplica o timeout de leitura às consultas da última edição e do período."""
+        """Aplica o timeout de leitura às consultas da última edição e do período.
+
+        O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         for ambiente, esperado in (({}, 45.0), ({"QD_TIMEOUT_COBERTURA": "62.5"}, 62.5)):
             with self.subTest(ambiente=ambiente):
 
                 def responder(request: httpx.Request) -> httpx.Response:
-                    """Retorna ausência válida de edições sem rede."""
+                    """Retorna ausência válida de edições sem rede.
+
+                    A resposta não depende da fonte pública.
+
+                    Args:
+                        request: Requisição HTTP feita pelo cliente de cobertura.
+
+                    Returns:
+                        Resposta válida vazia quando o cenário permite. Em um cenário de
+                        timeout, levanta a exceção simulada.
+                    """
                     self.assertEqual(request.extensions["timeout"]["read"], esperado)
                     return httpx.Response(200, json={"gazettes": [], "total_gazettes": 0})
 
@@ -49,7 +79,13 @@ class TimeoutCoberturaTest(unittest.TestCase):
                 self.assertEqual(resultado["falhas"], 0)
 
     def test_configuracao_invalida_falha_antes_do_cliente(self) -> None:
-        """Rejeita valores vazios, não numéricos, não finitos e não positivos."""
+        """Rejeita valores vazios, não numéricos, não finitos e não positivos.
+
+        O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         for valor in ("", "abc", "0", "-1", "NaN", "inf", "-inf"):
             with (
                 self.subTest(valor=valor),
@@ -61,11 +97,27 @@ class TimeoutCoberturaTest(unittest.TestCase):
                 criar.assert_not_called()
 
     def test_timeout_e_falha_com_retentativas(self) -> None:
-        """Mantém contagem desconhecida e sinaliza erro após as quatro tentativas."""
+        """Mantém contagem desconhecida e sinaliza erro após as quatro tentativas.
+
+        O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         chamadas = 0
 
         def responder(request: httpx.Request) -> httpx.Response:
-            """Simula o esgotamento do tempo de leitura em cada requisição."""
+            """Simula o esgotamento do tempo de leitura em cada requisição.
+
+            A resposta não depende da fonte pública.
+
+            Args:
+                request: Requisição HTTP feita pelo cliente de cobertura.
+
+            Returns:
+                Resposta válida vazia quando o cenário permite. Em um cenário de timeout,
+                levanta a exceção simulada.
+            """
             nonlocal chamadas
             chamadas += 1
             raise httpx.ReadTimeout("Timeout simulado", request=request)

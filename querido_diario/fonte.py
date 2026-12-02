@@ -1,4 +1,8 @@
-"""Cliente HTTP com paginação, retentativas e armazenamento por SHA-256."""
+"""Cliente HTTP com paginação, retentativas e armazenamento por SHA-256.
+
+Recebe filtros da API e localizações de arquivos. Controla validação e leitura HTTP, devolve
+registros ou referências arquivadas e distingue indisponibilidade de respostas vazias.
+"""
 
 import hashlib
 import json
@@ -35,7 +39,14 @@ MAX_MANIFEST = 5 * 1024 * 1024
 
 @dataclass(frozen=True)
 class Arquivo:
-    """Referência verificável a um arquivo dentro da pasta do acervo."""
+    """Referência verificável a um arquivo dentro da pasta do acervo.
+
+    Attributes:
+        sha256: Digest hexadecimal do conteúdo.
+        caminho: Caminho relativo à raiz do acervo.
+        tipo: Tipo de conteúdo registrado.
+        tamanho: Quantidade de bytes arquivados.
+    """
 
     sha256: str
     caminho: str
@@ -44,12 +55,31 @@ class Arquivo:
 
 
 def sha256(data: bytes) -> str:
-    """Calcula um identificador estável para os bytes recebidos."""
+    """Calcula um identificador estável para os bytes recebidos.
+
+    O valor identifica conteúdo e independe do nome ou da URL do arquivo.
+
+    Args:
+        data: Bytes completos do conteúdo a identificar.
+
+    Returns:
+        Digest SHA-256 com 64 caracteres hexadecimais minúsculos.
+    """
     return hashlib.sha256(data).hexdigest()
 
 
 def _validate_url(url: str, hosts: set[str]) -> None:
-    """Rejeita URLs com esquema, host, porta ou credenciais não autorizados."""
+    """Rejeita URLs com esquema, host, porta ou credenciais não autorizados.
+
+    A validação é aplicada antes de cada requisição, inclusive após redirecionamento.
+
+    Args:
+        url: URL inicial ou destino de um redirecionamento.
+        hosts: Conjunto de hosts HTTPS autorizados para esta operação.
+
+    Returns:
+        None. A URL é aceita ou a validação levanta ValueError.
+    """
     parsed = urlsplit(url)
     if (
         parsed.scheme != "https"
@@ -62,7 +92,16 @@ def _validate_url(url: str, hosts: set[str]) -> None:
 
 
 def motivo_http(exc: httpx.HTTPError) -> str:
-    """Resume o erro sem expor URL, parâmetros ou conteúdo da resposta."""
+    """Resume o erro sem expor URL, parâmetros ou conteúdo da resposta.
+
+    Serve para logs que podem ser exibidos no painel.
+
+    Args:
+        exc: Exceção HTTP produzida durante requisição ou leitura.
+
+    Returns:
+        Código HTTP formatado, quando disponível, ou nome da classe da exceção.
+    """
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
     return type(exc).__name__
@@ -70,6 +109,8 @@ def motivo_http(exc: httpx.HTTPError) -> str:
 
 def validar_edicao(valor: object) -> EdicaoFonte:
     """Valida campos consumidos antes de baixar arquivos ou persistir uma edição.
+
+    A validação é estrutural e ocorre antes de baixar arquivos ou gravar metadados.
 
     Args:
         valor: Registro recebido da API ou de um manifesto.
@@ -117,6 +158,15 @@ def carregar_manifesto(path: Path) -> list[object]:
     Rejeita a estrutura inválida antes de preparar o banco ou o storage. A leitura
     limitada protege também a CLI; o tamanho declarado na interface não é usado
     como garantia de tamanho do arquivo em disco.
+
+    O limite é aplicado antes da análise do JSON. A validação de edição ocorre
+    individualmente.
+
+    Args:
+        path: Caminho local da resposta JSON salva da fonte.
+
+    Returns:
+        Itens brutos do manifesto, preservando a ordem.
     """
     with path.open("rb") as arquivo:
         bruto = arquivo.read(MAX_MANIFEST + 1)
@@ -132,11 +182,19 @@ def carregar_manifesto(path: Path) -> list[object]:
 
 
 class ErroListagem(RuntimeError):
-    """Identifica a página que falhou após as tentativas da API."""
+    """Identifica a página que falhou após as tentativas da API.
+
+    A mensagem indica a página que interrompeu a paginação. O consumidor pode registrar a
+    falha e preservar as páginas processadas até ali.
+    """
 
 
 class Fonte:
-    """Compartilha uma conexão e limita a taxa inclusive nas retentativas."""
+    """Compartilha uma conexão e limita a taxa inclusive nas retentativas.
+
+    Recebe um cliente HTTP configurado e gerencia o intervalo mínimo de uso. Os métodos
+    retornam páginas, diagnósticos de cobertura ou referências locais verificadas.
+    """
 
     def __init__(
         self,
@@ -146,7 +204,20 @@ class Fonte:
         extra_hosts: Iterable[str] = (),
         ao_repetir: Callable[[str, str], None] | None = None,
     ) -> None:
-        """Valida a origem HTTPS e recebe um cliente cuja vida útil é do chamador."""
+        """Valida a origem HTTPS e recebe um cliente cuja vida útil é do chamador.
+
+        A instância recebe o cliente pronto. Seu fechamento é responsabilidade do chamador.
+
+        Args:
+            client: Cliente HTTP que será reutilizado durante as requisições.
+            base: URL base da API.
+            interval: Intervalo mínimo entre requisições em segundos.
+            extra_hosts: Hosts adicionais autorizados para arquivos.
+            ao_repetir: Callback opcional de registro antes de uma nova tentativa.
+
+        Returns:
+            None. Inicializa a origem, os limites e o estado do cliente.
+        """
         host = urlsplit(base).hostname
         if not host or not math.isfinite(interval) or interval < 0:
             raise ValueError("Origem da API ou intervalo entre requisições inválido")
@@ -162,7 +233,17 @@ class Fonte:
         self.file_hosts = FILE_HOSTS | set(extra_hosts)
 
     def _send(self, url: str, hosts: set[str]) -> httpx.Response:
-        """Aplica o limite de taxa e valida cada destino antes de redirecionar."""
+        """Aplica o limite de taxa e valida cada destino antes de redirecionar.
+
+        Aplica o intervalo entre requisições e valida cada novo destino antes do envio.
+
+        Args:
+            url: URL a requisitar.
+            hosts: Hosts permitidos para a cadeia de redirecionamentos.
+
+        Returns:
+            Resposta HTTP em streaming, com corpo ainda disponível para consumo.
+        """
         for _ in range(6):
             _validate_url(url, hosts)
             time.sleep(max(0, self.next_request - time.monotonic()))
@@ -188,6 +269,9 @@ class Fonte:
         contexto: str = "",
     ) -> T:
         """Repete falhas transitórias, inclusive quando a conexão cai no download.
+
+        A resposta é fechada depois do uso. Falhas transitórias podem disparar o callback de
+        retentativa.
 
         Args:
             etapa: Nome da operação para registrar retentativas.
@@ -231,11 +315,31 @@ class Fonte:
         raise RuntimeError("Tentativas HTTP esgotadas")
 
     def _pagina(self, params: dict[str, str | int], *, contexto: str) -> tuple[list[Registro], int]:
-        """Lê uma página limitada em bytes e valida sua estrutura e contagem."""
+        """Lê uma página limitada em bytes e valida sua estrutura e contagem.
+
+        Uma resposta inválida é tratada como falha da página, sem ser confundida com uma lista
+        vazia.
+
+        Args:
+            params: Filtros e parâmetros de paginação enviados à API.
+            contexto: Identificação da página usada no diagnóstico.
+
+        Returns:
+            Par com lista de edições e total informado pela fonte.
+        """
         url = f"{self.base}/gazettes?{httpx.QueryParams(params)}"
 
         def read_page(response: httpx.Response) -> object:
-            """Limita a resposta descomprimida antes de interpretar o JSON."""
+            """Limita a resposta descomprimida antes de interpretar o JSON.
+
+            O limite protege também contra respostas descomprimidas e sem Content-Length.
+
+            Args:
+                response: Resposta em streaming da página da API.
+
+            Returns:
+                Objeto Python decodificado do JSON.
+            """
             conteudo = bytearray()
             for bloco in response.iter_bytes():
                 conteudo.extend(bloco)
@@ -262,6 +366,8 @@ class Fonte:
 
     def cobertura(self, municipio: str, inicio: date, fim: date) -> Cobertura:
         """Consulta a última publicação no acervo e a contagem do período.
+
+        As duas consultas são independentes e podem retornar resultados parciais.
 
         Args:
             municipio: Código IBGE com sete dígitos.
@@ -321,6 +427,8 @@ class Fonte:
     def edicoes(self, municipio: str, inicio: date, fim: date, size: int) -> Iterator[Registro]:
         """Percorre janelas diárias para evitar offsets profundos.
 
+        Controla avanço e repetição de páginas em cada janela diária.
+
         Args:
             municipio: Código IBGE consultado.
             inicio: Primeiro dia da janela, inclusive.
@@ -376,10 +484,31 @@ class Fonte:
             dia += timedelta(days=1)
 
     def baixar(self, url: str, raiz: Path, *, texto: bool = False) -> Arquivo:
-        """Baixa em streaming, valida o conteúdo e publica o arquivo de forma atômica."""
+        """Baixa em streaming, valida o conteúdo e publica o arquivo de forma atômica.
+
+        O conteúdo em streaming só se torna um arquivo do acervo ao completar a validação.
+
+        Args:
+            url: URL do arquivo da edição.
+            raiz: Diretório em que o arquivo será armazenado.
+            texto: Indica se o conteúdo solicitado é texto.
+
+        Returns:
+            Referência do arquivo armazenado com tamanho, tipo, caminho e hash.
+        """
 
         def save(response: httpx.Response) -> Arquivo:
-            """Rejeita respostas parciais antes do arquivamento atômico."""
+            """Rejeita respostas parciais antes do arquivamento atômico.
+
+            Valida se o corpo pode ser arquivado como o tipo solicitado antes de devolver
+            metadados.
+
+            Args:
+                response: Resposta final do download após validação de origem.
+
+            Returns:
+                Referência do arquivo publicado por arquivar.
+            """
             if response.status_code == 206:
                 raise ValueError("A origem retornou apenas parte do arquivo")
             return arquivar(raiz, response.iter_bytes(), texto=texto)
@@ -389,6 +518,9 @@ class Fonte:
 
 def arquivar(raiz: Path, blocos: Iterable[bytes], *, texto: bool) -> Arquivo:
     """Deduplica por conteúdo, independentemente de município ou URL.
+
+    A escrita temporária evita publicar um arquivo parcial. Objetos de mesmo conteúdo
+    compartilham o destino.
 
     Args:
         raiz: Diretório do acervo, criado se necessário.
@@ -438,7 +570,16 @@ def arquivar(raiz: Path, blocos: Iterable[bytes], *, texto: bool) -> Arquivo:
 
 
 def carregar_texto(path: Path) -> str:
-    """Normaliza o texto para Postgres, preservando os bytes originais no acervo."""
+    """Normaliza o texto para Postgres, preservando os bytes originais no acervo.
+
+    O arquivo é somente lido. A normalização não altera os bytes preservados no acervo.
+
+    Args:
+        path: Caminho do TXT a carregar do acervo.
+
+    Returns:
+        Texto decodificado e normalizado para processamento.
+    """
     raw = path.read_bytes()
     try:
         texto = raw.decode("utf-8-sig")

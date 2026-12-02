@@ -59,6 +59,9 @@ Se um servidor já estava aberto, encerre-o com Ctrl+C e inicie novamente
 com o comando acima. O painel usa o Python do `.venv` do projeto para
 executar a CLI quando esse ambiente existe.
 
+O painel abre na aba **Coletar edições**. Use as abas **Enviar PDFs pendentes**,
+**Histórico**, **Diários Neon** e **Pergunte aos diários** para acessar as demais operações.
+
 - **Coletar edições** aceita seleção múltipla das 27 capitais por nome ou
   código IBGE, códigos manuais para outros municípios e um período. Também aceita um manifesto JSON
   de até 5 MB. Você pode habilitar Docling e o envio de PDFs ao bucket.
@@ -73,7 +76,7 @@ executar a CLI quando esse ambiente existe.
   quatro tentativas, portanto o tempo total pode exceder esse valor. Timeouts
   continuam sendo apresentados como falhas de consulta.
   Pela CLI: `uv run --locked python -m querido_diario cobertura --municipio 3550308 --inicio 2026-11-01 --fim 2026-11-14`.
-- **Diários no Neon** lista todas as edições registradas, inclusive as que possuem
+- **Diários Neon** lista todas as edições registradas, inclusive as que possuem
   apenas metadados. Selecione **Todos os estados**, uma UF ou **Sem UF** (quando
   houver registros sem sigla). Use **Página** para percorrer os resultados, em
   grupos de 25 e em ordem de publicação. A coluna **Fonte** abre o original.
@@ -81,6 +84,16 @@ executar a CLI quando esse ambiente existe.
   e depois em **Baixar PDF**. O servidor lê o objeto do bucket configurado no
   `.env`, verifica o SHA-256 e entrega o arquivo ao navegador. A listagem exige
   acesso de leitura ao Postgres, e o download exige leitura no Object Storage.
+- **Pergunte aos diários** aceita perguntas como “Quantos diários existem para
+  Goiânia?” e continua a conversa com perguntas como “E em novembro de 2026?”.
+  A contagem cobre as edições cadastradas em `querido_diario.edicoes`. Sem
+  período na pergunta, a consulta cobre todo o histórico do município no acervo.
+  A aba usa o Neon MCP oficial em modo somente leitura e o OpenAI Agents SDK.
+  Configure `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` e
+  `OPENAI_API_KEY` conforme o `.env.example`. Para um acervo fora da branch
+  padrão, configure `NEON_BRANCH_ID`. `NEON_ROLE_NAME` e `OPENAI_MODEL_NAME`
+  são opcionais. A conversa fica na sessão do painel. A pergunta, o contexto
+  recente e os metadados retornados pelas ferramentas são enviados à OpenAI.
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
 - O painel mostra o registro durante a execução e o resumo ao final. Use

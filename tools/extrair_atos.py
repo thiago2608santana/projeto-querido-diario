@@ -26,6 +26,10 @@ Os blocos têm sobreposição para reduzir perdas nas fronteiras, mas atos maior
 que a sobreposição podem ficar incompletos. Duplicatas exatas da mesma passagem
 são removidas. Ocorrências ou interpretações diferentes são mantidas para revisão.
 A evidência e os offsets referem-se ao texto recebido, não às páginas do PDF.
+
+Recebe o TXT integral de uma edição, divide o documento e consulta o modelo por bloco. Confere
+citações e campos no texto original e devolve atos estruturados, offsets e pendências de
+revisão.
 """
 
 import hashlib
@@ -79,7 +83,17 @@ Se não houver atos identificáveis, retorne {"atos": []}.
 
 
 class AtoExtraido(BaseModel):
-    """Campos literais de um ato e classificação proposta pelo modelo."""
+    """Campos literais de um ato e classificação proposta pelo modelo.
+
+    Attributes:
+        tipo_ato: Categoria candidata do ato.
+        orgao: Órgão associado à ocorrência.
+        numero_processo: Identificador apresentado no ato.
+        objeto: Descrição encontrada no trecho.
+        prazos: Prazos literais citados no ato.
+        valores: Valores literais citados no ato.
+        evidencia: Passagem sugerida para validar o candidato.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -93,7 +107,11 @@ class AtoExtraido(BaseModel):
 
 
 class _Resposta(BaseModel):
-    """Formato estrito solicitado à API para cada bloco."""
+    """Formato estrito solicitado à API para cada bloco.
+
+    Attributes:
+        atos: Candidatos do bloco. Uma lista vazia indica ausência de candidatos na resposta.
+    """
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -106,6 +124,11 @@ class AtoLicitacao(AtoExtraido):
     ``inicio`` e ``fim`` são índices Python em caracteres, com fim exclusivo.
     ``texto[inicio:fim]`` reproduz exatamente a evidência armazenada. ``bloco``
     começa em 1 e identifica a primeira extração mantida para aquela passagem.
+
+    Attributes:
+        bloco: Número do bloco que originou a ocorrência.
+        inicio: Primeiro índice de caractere da evidência no texto integral.
+        fim: Limite exclusivo da evidência no texto integral.
     """
 
     bloco: int
@@ -131,6 +154,15 @@ class FalhaExtracao(BaseModel):
     ``candidato`` preserva os campos e a evidência produzidos pelo modelo, ainda
     não confiáveis. É None nas falhas de resposta/API. ``campo`` identifica o
     primeiro campo inválido, incluindo índice de lista quando aplicável.
+
+    Attributes:
+        bloco: Número do bloco associado à falha.
+        inicio_bloco: Primeiro índice do bloco no texto original.
+        fim_bloco: Limite exclusivo do bloco.
+        motivo: Código que identifica o tipo de rejeição.
+        mensagem: Explicação destinada à revisão.
+        candidato: Ato ainda sem validação, quando houve candidato.
+        campo: Primeiro campo que falhou, quando aplicável.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -151,6 +183,19 @@ class ExtracaoAtos(BaseModel):
     recebidas e inspecionadas, mesmo inválidas; falhas da API não incrementam
     esse contador. ``status`` completa significa ausência de falhas técnicas
     detectadas, não garantia de que o modelo identificou todos os atos.
+
+    Attributes:
+        edicao_id: Identificador da edição, quando fornecido.
+        texto_sha256: Hash usado para identificar o TXT analisado.
+        modelo: Modelo usado na extração.
+        versao_extracao: Identificador da versão do processo.
+        caracteres_por_bloco: Tamanho máximo usado na segmentação.
+        sobreposicao: Quantidade de caracteres reaproveitados entre blocos.
+        blocos: Quantidade de blocos planejados.
+        atos: Ocorrências com evidência validada.
+        status: Estado técnico do processamento.
+        blocos_processados: Quantidade de respostas recebidas e verificadas.
+        falhas: Pendências e erros registrados.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -169,16 +214,43 @@ class ExtracaoAtos(BaseModel):
 
 
 class ErroExtracao(RuntimeError):
-    """Interrompe chamadas após erro da API, preservando o resultado parcial."""
+    """Interrompe chamadas após erro da API, preservando o resultado parcial.
+
+    Attributes:
+        resultado_parcial: Atos validados e diagnósticos disponíveis quando a execução foi
+            interrompida.
+    """
 
     def __init__(self, mensagem: str, resultado_parcial: ExtracaoAtos) -> None:
-        """Anexa os atos já validados e o diagnóstico à exceção."""
+        """Anexa os atos já validados e o diagnóstico à exceção.
+
+        O chamador pode persistir o progresso e inspecionar a causa.
+
+        Args:
+            mensagem: Descrição da falha que interrompeu o trabalho.
+            resultado_parcial: Atos e diagnósticos acumulados até a falha.
+
+        Returns:
+            None. Inicializa a exceção com acesso ao resultado parcial.
+        """
         super().__init__(mensagem)
         self.resultado_parcial = resultado_parcial
 
 
 def _dividir(texto: str, tamanho: int, sobreposicao: int, max_blocos: int) -> list[tuple[int, int]]:
-    """Retorna intervalos do texto, preferindo cortes em quebras de linha."""
+    """Retorna intervalos do texto, preferindo cortes em quebras de linha.
+
+    Prefere limites em quebras de linha e mantém offsets para conferir evidências depois.
+
+    Args:
+        texto: Texto integral da edição.
+        tamanho: Tamanho máximo escolhido para cada bloco.
+        sobreposicao: Quantidade de caracteres reaproveitada na próxima janela.
+        max_blocos: Número máximo de blocos permitido.
+
+    Returns:
+        Intervalos de início e fim relativos ao texto original.
+    """
     intervalos: list[tuple[int, int]] = []
     inicio = 0
     while inicio < len(texto):
@@ -199,10 +271,34 @@ def _dividir(texto: str, tamanho: int, sobreposicao: int, max_blocos: int) -> li
 def _validar(
     ato: AtoExtraido, texto: str, inicio: int, fim: int, bloco: int
 ) -> AtoLicitacao | FalhaExtracao:
-    """Confere evidência e campos; devolve o ato validado ou o motivo da rejeição."""
+    """Confere evidência e campos; devolve o ato validado ou o motivo da rejeição.
+
+    A evidência deve identificar uma ocorrência e sustentar os campos preenchidos.
+
+    Args:
+        ato: Candidato retornado para uma passagem de licitações.
+        texto: Texto integral do qual a evidência foi extraída.
+        inicio: Offset inicial do bloco.
+        fim: Offset final exclusivo do bloco.
+        bloco: Número do bloco registrado para auditoria.
+
+    Returns:
+        Ato validado com offsets ou pendência com o motivo da rejeição.
+    """
 
     def rejeitar(motivo: MotivoFalha, mensagem: str, campo: str | None = None) -> FalhaExtracao:
-        """Preserva o candidato rejeitado com a localização do bloco de origem."""
+        """Preserva o candidato rejeitado com a localização do bloco de origem.
+
+        A rejeição conserva o material necessário para revisar o resultado.
+
+        Args:
+            motivo: Categoria que identifica a verificação malsucedida.
+            mensagem: Explicação para revisão do candidato.
+            campo: Nome opcional do campo cuja literalidade falhou.
+
+        Returns:
+            Pendência com o ato candidato, bloco e offsets do bloco.
+        """
         return FalhaExtracao(
             bloco=bloco,
             inicio_bloco=inicio,
@@ -257,7 +353,20 @@ def _processar(
     resultado: ExtracaoAtos,
     max_output_tokens: int,
 ) -> ExtracaoAtos:
-    """Acumula atos e rejeições; interrompe somente em erro da API/SDK."""
+    """Acumula atos e rejeições; interrompe somente em erro da API/SDK.
+
+    Erros do provedor podem interromper as chamadas com um resultado parcial.
+
+    Args:
+        cliente: Cliente Responses já configurado.
+        texto: Texto integral da edição.
+        intervalos: Intervalos dos blocos relativos ao texto integral.
+        resultado: Resultado em que atos, cobertura e rejeições são acumulados.
+        max_output_tokens: Limite de tokens de saída por chamada.
+
+    Returns:
+        Resultado acumulado, com atos validados e pendências.
+    """
     vistos: set[str] = set()
     for numero, (inicio, fim) in enumerate(intervalos, 1):
         try:
@@ -345,6 +454,9 @@ def extrair_atos(
     max_output_tokens: int = 8_000,
 ) -> ExtracaoAtos:
     """Extrai atos de compras públicas de uma edição, com evidência verificável.
+
+    Os limites de entrada são verificados antes das chamadas e cada evidência é conferida no
+    texto.
 
     Args:
         texto: Texto integral e ordenado de uma única edição, sem sobreposições

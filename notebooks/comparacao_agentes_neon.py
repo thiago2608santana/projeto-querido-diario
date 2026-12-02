@@ -1,4 +1,9 @@
-"""Perguntas, medição e leitura dos resultados dos agentes do Neon."""
+"""Perguntas, medição e leitura dos resultados dos agentes do Neon.
+
+Os notebooks fornecem o agente, a configuração e uma função que executa uma pergunta. O módulo
+mede cada execução, grava as rodadas em arquivos JSON distintos e entrega registros para as
+tabelas de comparação.
+"""
 
 import json
 from collections.abc import Awaitable, Callable
@@ -22,7 +27,16 @@ PERGUNTAS = {
 
 
 def chamadas_do_agente(resultado: Any) -> list[dict[str, object]]:
-    """Extrai em ordem as chamadas de ferramentas registradas pelo SDK."""
+    """Extrai em ordem as chamadas de ferramentas registradas pelo SDK.
+
+    Itens do SDK que não representam chamadas de função ficam fora da tabela.
+
+    Args:
+        resultado: Resultado do Agents SDK com os itens da execução.
+
+    Returns:
+        Chamadas de funções com nome e argumentos decodificados na ordem do SDK.
+    """
     return [
         {"ferramenta": item.raw_item.name, "argumentos": json.loads(item.raw_item.arguments)}
         for item in resultado.new_items
@@ -36,7 +50,20 @@ async def executar_rodada(
     configuracao: dict[str, object],
     executar_pergunta: Callable[[str], Awaitable[Any]],
 ) -> dict[str, Any]:
-    """Executa as perguntas em ordem e grava a rodada completa em JSON."""
+    """Executa as perguntas em ordem e grava a rodada completa em JSON.
+
+    Mede até a conclusão do agente. Substitui de forma atômica o resultado anterior daquele
+    agente.
+
+    Args:
+        pasta: Diretório que receberá o JSON da rodada.
+        agente: Identificador do agente, SQL ou MCP.
+        configuracao: Configuração comparável do modelo, tempo de espera e turnos.
+        executar_pergunta: Função assíncrona que recebe uma pergunta e executa o agente.
+
+    Returns:
+        Registro da rodada com respostas, chamadas, tempos e falhas por pergunta.
+    """
     resultados = []
     inicio_rodada = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for identificador, pergunta in PERGUNTAS.items():
@@ -80,7 +107,16 @@ async def executar_rodada(
 
 
 def carregar_rodadas(pasta: Path) -> dict[Agente, dict[str, Any]]:
-    """Carrega as rodadas locais disponíveis."""
+    """Carrega as rodadas locais disponíveis.
+
+    Um arquivo ausente indica que aquele agente ainda não tem uma rodada disponível.
+
+    Args:
+        pasta: Diretório em que os resultados dos agentes são gravados.
+
+    Returns:
+        Mapa com as rodadas SQL e MCP que já existem em disco.
+    """
     rodadas = {}
     for agente in ("sql", "mcp"):
         arquivo = pasta / f"{agente}.json"
@@ -93,7 +129,17 @@ def carregar_rodadas(pasta: Path) -> dict[Agente, dict[str, Any]]:
 def comparar_rodadas(
     rodadas: dict[Agente, dict[str, Any]],
 ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    """Compara rodadas feitas com as perguntas e condições atuais."""
+    """Compara rodadas feitas com as perguntas e condições atuais.
+
+    Verifica configuração e roteiro antes de comparar. A diferença de tempo fica vazia quando
+    alguma execução da pergunta falha.
+
+    Args:
+        rodadas: Rodadas dos dois agentes, com perguntas, configurações e resultados.
+
+    Returns:
+        Par de listas para as tabelas de tempos e de respostas com ferramentas.
+    """
     sql, mcp = rodadas["sql"], rodadas["mcp"]
     if sql["configuracao"] != mcp["configuracao"]:
         raise ValueError("As rodadas usaram configurações diferentes de modelo, timeout ou turnos.")

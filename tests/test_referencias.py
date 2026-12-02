@@ -1,4 +1,8 @@
-"""Protege a resolução de referências da migração antes do bloqueio da edição."""
+"""Protege a resolução de referências da migração antes do bloqueio da edição.
+
+Os casos usam edições e referências de origem controladas. As asserções verificam identidade,
+reprocessamento e isolamento entre documentos distintos.
+"""
 
 import unittest
 from contextlib import nullcontext
@@ -15,10 +19,20 @@ LEGADO = "s3://okbr-qd-migration//" + CAMINHO
 
 
 class ReferenciasTest(unittest.TestCase):
-    """Verifica que as origens compartilham identidade sem unir edições extras."""
+    """Verifica que as origens compartilham identidade sem unir edições extras.
+
+    Os casos usam edições e referências de origem controladas. As asserções verificam
+    identidade, reprocessamento e isolamento entre documentos distintos.
+    """
 
     def test_ordens_e_bloqueios(self) -> None:
-        """Exercita a entrada de sync com duas ordens e uma edição extra."""
+        """Exercita a entrada de sync com duas ordens e uma edição extra.
+
+        Os casos usam edições e referências de origem controladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         base: EdicaoFonte = {"territory_id": "3205309", "date": "2026-01-02", "url": URL}
         antiga: EdicaoFonte = {**base, "url": LEGADO, "txt_url": LEGADO[:-4] + ".txt"}
         extra: EdicaoFonte = {**base, "is_extra_edition": True}
@@ -45,7 +59,13 @@ class ReferenciasTest(unittest.TestCase):
             self.assertEqual(resumo["falhas"], 0)
 
     def test_outros_caminhos_mantem_identidade(self) -> None:
-        """Não trata outro bucket, arquivo ou recorte como referência equivalente."""
+        """Não trata outro bucket, arquivo ou recorte como referência equivalente.
+
+        Os casos usam edições e referências de origem controladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         for url in [
             LEGADO.replace("migration", "outro"),
             LEGADO.replace("01-02", "01-03"),

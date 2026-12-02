@@ -1,4 +1,8 @@
-"""Exercita o resumo de edições sem chamadas externas."""
+"""Exercita o resumo de edições sem chamadas externas.
+
+O resumo é exercitado com textos de teste e saídas de modelo controladas. Os casos conferem
+seleção, limites e correspondência das evidências.
+"""
 
 import json
 import unittest
@@ -10,10 +14,20 @@ from tools.resumir_diario import resumir_diario
 
 
 class ResumirDiarioTest(unittest.TestCase):
-    """Verifica limpeza, consolidação e integridade das evidências."""
+    """Verifica limpeza, consolidação e integridade das evidências.
+
+    O resumo é exercitado com textos de teste e saídas de modelo controladas. Os casos
+    conferem seleção, limites e correspondência das evidências.
+    """
 
     def test_limpa_rodapes_e_preserva_origem_na_consolidacao(self) -> None:
-        """Combina dois blocos e mantém a evidência extraída do segundo."""
+        """Combina dois blocos e mantém a evidência extraída do segundo.
+
+        O resumo é exercitado com textos de teste e saídas de modelo controladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         a = "Foi aberto o pregão municipal."
         b = "Foi publicada uma retificação."
         texto = "\n".join([a, "Página 1 de 3", "Página 1 de 3", "Página 1 de 3", "á" * 520, b])
@@ -44,7 +58,13 @@ class ResumirDiarioTest(unittest.TestCase):
             self.assertFalse(formato["schema"]["additionalProperties"])
 
     def test_rejeita_evidencia_inventada_e_resposta_incompleta(self) -> None:
-        """Sinaliza falhas sem apresentar um resumo parcial como sucesso."""
+        """Sinaliza falhas sem apresentar um resumo parcial como sucesso.
+
+        O resumo é exercitado com textos de teste e saídas de modelo controladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         cliente = Mock(spec=OpenAI)
         cliente.responses.create.return_value = Mock(
             status="completed",
@@ -57,7 +77,13 @@ class ResumirDiarioTest(unittest.TestCase):
             resumir_diario("Texto da edição", cliente=cliente)
 
     def test_limite_antes_de_chamar_api(self) -> None:
-        """Rejeita uma edição acima do orçamento configurado de blocos."""
+        """Rejeita uma edição acima do orçamento configurado de blocos.
+
+        O resumo é exercitado com textos de teste e saídas de modelo controladas.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         cliente = Mock(spec=OpenAI)
         with self.assertRaisesRegex(ValueError, "acima do limite"):
             resumir_diario("á" * 2000, cliente=cliente, bytes_por_bloco=1024, max_blocos=1)

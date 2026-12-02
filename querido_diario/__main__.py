@@ -1,4 +1,9 @@
-"""Interface de linha de comando. A saída JSON serve também como entrada de agentes."""
+"""Interface de linha de comando. A saída JSON serve também como entrada de agentes.
+
+Recebe comandos, opções e configuração do ambiente. Encaminha para coleta, cobertura,
+histórico, armazenamento ou busca e imprime o resultado JSON em stdout. Diagnósticos
+operacionais seguem para stderr.
+"""
 
 import argparse
 import json
@@ -32,17 +37,46 @@ LOG = logging.getLogger("querido_diario")
 
 
 def municipio(value: str) -> str:
-    """Valida o formato do código IBGE antes de consultar a API."""
+    """Valida o formato do código IBGE antes de consultar a API.
+
+    Rejeita valores diferentes de sete dígitos ASCII com ArgumentTypeError.
+
+    Args:
+        value: Valor textual recebido da linha de comando.
+
+    Returns:
+        O mesmo código, preservado como texto.
+    """
     if len(value) != 7 or not value.isascii() or not value.isdecimal():
         raise argparse.ArgumentTypeError("Informe um código IBGE de sete dígitos")
     return value
 
 
 def inteiro(minimo: int, maximo: int) -> Callable[[str], int]:
-    """Define limites no ponto de entrada para controlar uso de API e memória."""
+    """Define limites no ponto de entrada para controlar uso de API e memória.
+
+    A validação é aplicada depois de converter o argumento em inteiro.
+
+    Args:
+        minimo: Menor inteiro aceito, inclusive.
+        maximo: Maior inteiro aceito, inclusive.
+
+    Returns:
+        Validador que pode ser passado ao argparse.
+    """
 
     def validar(value: str) -> int:
-        """Converte o argumento e rejeita valores fora dos limites inclusivos."""
+        """Converte o argumento e rejeita valores fora dos limites inclusivos.
+
+        Um valor fora da faixa levanta ArgumentTypeError. Um texto não numérico falha na
+        conversão.
+
+        Args:
+            value: Valor textual entregue pelo argparse.
+
+        Returns:
+            Inteiro convertido dentro do intervalo configurado.
+        """
         numero = int(value)
         if not minimo <= numero <= maximo:
             raise argparse.ArgumentTypeError(f"Valor deve estar entre {minimo} e {maximo}")
@@ -52,7 +86,14 @@ def inteiro(minimo: int, maximo: int) -> Callable[[str], int]:
 
 
 def argumentos() -> argparse.Namespace:
-    """Expõe comandos independentes para ingestão, inspeção e recuperação."""
+    """Expõe comandos independentes para ingestão, inspeção e recuperação.
+
+    A origem da coleta é obrigatória e mutuamente exclusiva entre uma lista de municípios e um
+    manifesto.
+
+    Returns:
+        Namespace com o comando selecionado, filtros e opções validados pelo argparse.
+    """
     parser = argparse.ArgumentParser(prog="python -m querido_diario", description=__doc__)
     sub = parser.add_subparsers(dest="comando", required=True)
     sub.add_parser("init", help="Criar esquema e tabelas no Neon")
@@ -98,7 +139,14 @@ def argumentos() -> argparse.Namespace:
 
 
 def intervalo_api() -> float:
-    """Respeita o mesmo limite de taxa na consulta de cobertura e na coleta."""
+    """Respeita o mesmo limite de taxa na consulta de cobertura e na coleta.
+
+    Usa QD_REQUISICOES_POR_MINUTO, com padrão de 45 e faixa de 1 a 60. Um valor inválido
+    levanta ValueError.
+
+    Returns:
+        Intervalo mínimo entre requisições, em segundos.
+    """
     taxa = float(os.getenv("QD_REQUISICOES_POR_MINUTO", "45"))
     if not 1 <= taxa <= 60:
         raise ValueError("QD_REQUISICOES_POR_MINUTO deve estar entre 1 e 60")
@@ -106,7 +154,17 @@ def intervalo_api() -> float:
 
 
 def cobertura(args: argparse.Namespace) -> ResumoCobertura:
-    """Consulta exclusivamente a fonte pública, sem depender do Neon."""
+    """Consulta exclusivamente a fonte pública, sem depender do Neon.
+
+    Consulta cada município uma vez. Valida a ordem das datas e o timeout antes de abrir o
+    cliente HTTP.
+
+    Args:
+        args: Argumentos com municípios e datas inicial e final inclusivas.
+
+    Returns:
+        Resumo com período, resultado por município e número de consultas com falhas.
+    """
     if args.inicio > args.fim:
         raise ValueError("A data inicial deve ser igual ou anterior à final")
     mensagem = "QD_TIMEOUT_COBERTURA deve ser um número positivo e finito de segundos"
@@ -131,7 +189,19 @@ def cobertura(args: argparse.Namespace) -> ResumoCobertura:
 
 
 def sync(db: Conexao, args: argparse.Namespace) -> ResumoColeta:
-    """Sincroniza recortes, preservando edições já gravadas em caso de interrupção."""
+    """Sincroniza recortes, preservando edições já gravadas em caso de interrupção.
+
+    Processa uma edição por vez e mantém o histórico operacional. Um manifesto já define o
+    recorte das edições.
+
+    Args:
+        db: Conexão com o acervo PostgreSQL.
+        args: Argumentos de coleta, com manifesto ou municípios, período e opções de extração
+            e armazenamento.
+
+    Returns:
+        Resumo de edições, PDFs, textos, falhas e, quando aplicável, armazenamento.
+    """
     manifesto: list[object] | None = None
     if args.manifesto:
         if args.inicio or args.fim:
@@ -211,7 +281,25 @@ def _processar(
     storage: StoragePDF | None,
     tarefa: historico.Execucao,
 ) -> None:
-    """Isola falhas por edição e soma apenas etapas concluídas no resumo."""
+    """Isola falhas por edição e soma apenas etapas concluídas no resumo.
+
+    Valida cada item antes de processá-lo. Problemas de uma edição podem ser registrados sem
+    invalidar o lote inteiro.
+
+    Args:
+        db: Conexão com o acervo.
+        fonte: Cliente da fonte das edições e dos arquivos.
+        raiz: Pasta que recebe os arquivos locais.
+        rows: Iterável de registros de edição vindos da API ou do manifesto.
+        converter: Conversor opcional usado quando o TXT não está disponível.
+        resumo: Dicionário de contadores atualizado durante o processamento.
+        storage: Cliente opcional de Object Storage.
+        tarefa: Execução usada para registrar eventos.
+
+    Returns:
+        None. Atualiza contadores e histórico, persistindo as edições que chegam ao fim de
+        cada etapa.
+    """
     for posicao, valor in enumerate(rows, 1):
         chave, codigo = None, None
         etapa = "validacao"
@@ -279,7 +367,22 @@ def _enviar_auditado(
     tarefa: historico.Execucao,
     municipio_id: str | None = None,
 ) -> bool:
-    """Confirma a referência e o evento de storage na mesma transação."""
+    """Confirma a referência e o evento de storage na mesma transação.
+
+    O histórico acompanha a confirmação do objeto. O resultado pode ser reavaliado em uma nova
+    execução.
+
+    Args:
+        db: Conexão na qual a confirmação será persistida.
+        storage: Cliente do bucket de destino.
+        raiz: Pasta do acervo local.
+        chave: ID da edição selecionada para envio.
+        tarefa: Execução que receberá o evento operacional.
+        municipio_id: Código IBGE associado ao evento.
+
+    Returns:
+        True se uma cópia foi enviada e confirmada. False se não houve confirmação ou envio.
+    """
     with db.transaction():
         enviado = enviar_edicao(db, storage, raiz, chave)
         tarefa.evento("storage", "confirmado" if enviado else "falha", chave, municipio_id)
@@ -287,7 +390,17 @@ def _enviar_auditado(
 
 
 def enviar_pdfs(db: Conexao, args: argparse.Namespace) -> ResumoEnvio:
-    """Envia PDFs já coletados, sem depender da API de listagem do Querido Diário."""
+    """Envia PDFs já coletados, sem depender da API de listagem do Querido Diário.
+
+    Considera os arquivos já baixados e percorre os candidatos pendentes no banco.
+
+    Args:
+        db: Conexão que mantém as referências das edições.
+        args: Argumentos com filtros opcionais e número máximo de candidatos.
+
+    Returns:
+        Resumo do destino, dos PDFs confirmados e das falhas.
+    """
     if args.inicio and args.fim and args.inicio > args.fim:
         raise ValueError("A data inicial deve ser igual ou anterior à final")
     parametros = {
@@ -328,7 +441,17 @@ def enviar_pdfs(db: Conexao, args: argparse.Namespace) -> ResumoEnvio:
 
 
 def buscar(db: Conexao, args: argparse.Namespace) -> list[Registro]:
-    """Executa busca por termos, similaridade ou fusão de rankings."""
+    """Executa busca por termos, similaridade ou fusão de rankings.
+
+    O modo híbrido combina as posições da busca lexical e da busca semântica.
+
+    Args:
+        db: Conexão que fornece texto, metadados e citações.
+        args: Argumentos com consulta, modalidade, filtros e limite.
+
+    Returns:
+        Registros com trechos ranqueados e campos de referência.
+    """
     if not args.consulta.strip() or len(args.consulta) > 2000:
         raise ValueError("Informe uma consulta com até 2000 caracteres")
     if args.inicio and args.fim and args.inicio > args.fim:
@@ -348,7 +471,13 @@ def buscar(db: Conexao, args: argparse.Namespace) -> list[Registro]:
 
 
 def main() -> int:
-    """Mantém resultados no stdout e erros no stderr, sem expor o DSN."""
+    """Mantém resultados no stdout e erros no stderr, sem expor o DSN.
+
+    Lê configuração da raiz, encaminha o subcomando e escreve o resultado JSON em stdout.
+
+    Returns:
+        Código de saída da CLI. Zero indica que o comando terminou com sucesso.
+    """
     args = argumentos()
     load_dotenv(Path.cwd() / ".env", override=False)
     nivel = logging.INFO if os.getenv("QD_LOG_LEVEL") == "INFO" else logging.WARNING
@@ -357,7 +486,17 @@ def main() -> int:
     resultado: object
 
     def interromper(sinal: int, quadro: FrameType | None) -> None:
-        """Permite encerrar o histórico quando o painel envia SIGTERM."""
+        """Permite encerrar o histórico quando o painel envia SIGTERM.
+
+        Permite ao gerenciador do histórico registrar que a operação foi interrompida.
+
+        Args:
+            sinal: Número do sinal recebido pelo processo.
+            quadro: Quadro de execução fornecido pelo Python ao tratador do sinal.
+
+        Returns:
+            None. O tratador interrompe o fluxo levantando KeyboardInterrupt.
+        """
         raise KeyboardInterrupt
 
     anterior = (

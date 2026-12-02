@@ -1,5 +1,11 @@
-"""Painel local de coleta do Querido Diário, usando a CLI como executora."""
+"""Painel local de coleta do Querido Diário, usando a CLI como executora.
 
+O painel recebe ações e filtros do Streamlit. As operações de coleta e envio são delegadas à
+CLI, que devolve resumo JSON e mensagens de progresso. A consulta manual do catálogo e a
+conversa com o agente usam os clientes indicados em cada aba.
+"""
+
+import asyncio
 import json
 import os
 import re
@@ -20,6 +26,7 @@ from querido_diario import banco
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
 from querido_diario.storage import StoragePDF, copia_confirmada
 from querido_diario.tipos import Registro
+from tools import agente_edicoes
 
 type EstadoExecucao = tuple[str, int | None, bool, Registro, str]
 
@@ -31,10 +38,20 @@ MAX_MANIFEST = 5 * 1024 * 1024
 
 
 class Execucao:
-    """Executa uma tarefa por vez e mantém o último relatório durante a sessão do servidor."""
+    """Executa uma tarefa por vez e mantém o último relatório durante a sessão do servidor.
+
+    Controlador compartilhado entre as abas para coordenar o subprocesso e os arquivos
+    temporários de resultado e log. O bloqueio serializa mudanças de estado do controlador.
+    """
 
     def __init__(self) -> None:
-        """Cria a pasta temporária e o bloqueio compartilhado pelo servidor."""
+        """Cria a pasta temporária e o bloqueio compartilhado pelo servidor.
+
+        Começa sem subprocesso ativo e sem marca de cancelamento.
+
+        Returns:
+            None. A pasta temporária e o bloqueio ficam associados à instância.
+        """
         self.lock = Lock()
         self.pasta = tempfile.TemporaryDirectory(prefix="qd-painel-")
         self.raiz = Path(self.pasta.name)
@@ -43,7 +60,19 @@ class Execucao:
         self.cancelada = False
 
     def iniciar(self, titulo: str, argumentos: list[str], manifesto: bytes | None = None) -> None:
-        """Inicia a CLI sem shell, com a mesma configuração usada no terminal."""
+        """Inicia a CLI sem shell, com a mesma configuração usada no terminal.
+
+        Uma tentativa concorrente levanta ValueError. Falhas ao abrir arquivos ou iniciar o
+        processo propagam OSError.
+
+        Args:
+            titulo: Rótulo exibido enquanto a tarefa é acompanhada.
+            argumentos: Subcomando e opções da CLI, em uma lista sem interpolação de shell.
+            manifesto: Bytes opcionais do manifesto JSON, gravados na pasta da tarefa.
+
+        Returns:
+            None. Inicia um subprocesso e redireciona suas saídas padrão e de erro.
+        """
         with self.lock:
             if self.processo and self.processo.poll() is None:
                 raise ValueError("Já existe uma tarefa em execução.")
@@ -67,7 +96,14 @@ class Execucao:
             self.cancelada = False
 
     def cancelar(self) -> None:
-        """Interrompe o processo e deixa os dados já confirmados disponíveis."""
+        """Interrompe o processo e deixa os dados já confirmados disponíveis.
+
+        O cancelamento preserva o que o pipeline já confirmou. O estado registra a solicitação
+        quando o sinal foi enviado.
+
+        Returns:
+            None. Sinaliza o processo em andamento, se existir.
+        """
         with self.lock:
             if self.processo and self.processo.poll() is None:
                 try:
@@ -77,7 +113,15 @@ class Execucao:
                 self.cancelada = True
 
     def estado(self) -> EstadoExecucao | None:
-        """Retorna status, resumo JSON e o fim do log, sem carregar logs grandes."""
+        """Retorna status, resumo JSON e o fim do log, sem carregar logs grandes.
+
+        Enquanto executa, o código de saída é None. Um resultado que não seja objeto JSON é
+        apresentado como resumo vazio.
+
+        Returns:
+            Tupla com título, código de saída, indicador de cancelamento, resumo e log. None
+            indica que nenhuma tarefa foi iniciada.
+        """
         with self.lock:
             if self.processo is None:
                 return None
@@ -99,12 +143,29 @@ class Execucao:
 
 @st.cache_resource
 def executor() -> Execucao:
-    """Compartilha a execução entre abas do mesmo servidor local."""
+    """Compartilha a execução entre abas do mesmo servidor local.
+
+    O recurso é compartilhado no processo do servidor e evita iniciar tarefas concorrentes
+    entre sessões.
+
+    Returns:
+        A instância de Execucao mantida pelo cache do Streamlit.
+    """
     return Execucao()
 
 
 def codigos(entrada: str, obrigatorio: bool) -> list[str]:
-    """Aceita códigos IBGE separados por espaço, vírgula ou quebra de linha."""
+    """Aceita códigos IBGE separados por espaço, vírgula ou quebra de linha.
+
+    Valores malformados ou ausência de código obrigatório levantam ValueError.
+
+    Args:
+        entrada: Texto com os códigos digitados ou selecionados.
+        obrigatorio: Indica se pelo menos um código precisa ser informado.
+
+    Returns:
+        Códigos IBGE de sete dígitos, sem duplicatas e na ordem de entrada.
+    """
     itens = list(dict.fromkeys(re.findall(r"[^\s,]+", entrada)))
     if obrigatorio and not itens:
         raise ValueError("Informe pelo menos um código IBGE.")
@@ -114,7 +175,17 @@ def codigos(entrada: str, obrigatorio: bool) -> list[str]:
 
 
 def datas(inicio: date | None, fim: date | None) -> list[str]:
-    """Converte datas opcionais para argumentos e valida a ordem do período."""
+    """Converte datas opcionais para argumentos e valida a ordem do período.
+
+    Os extremos são inclusivos. Um intervalo invertido levanta ValueError.
+
+    Args:
+        inicio: Limite inferior opcional do recorte.
+        fim: Limite superior opcional do recorte.
+
+    Returns:
+        Lista de argumentos da CLI, com as datas fornecidas em ISO.
+    """
     if inicio and fim and inicio > fim:
         raise ValueError("A data inicial deve ser anterior ou igual à final.")
     return [
@@ -126,7 +197,17 @@ def datas(inicio: date | None, fim: date | None) -> list[str]:
 
 
 def coleta(painel: Execucao, em_execucao: bool) -> None:
-    """Oferece coleta por municípios e datas ou por manifesto JSON."""
+    """Oferece coleta por municípios e datas ou por manifesto JSON.
+
+    A coleta usa recorte ou manifesto. A verificação de cobertura passa pela fonte pública.
+
+    Args:
+        painel: Controlador que dispara o subcomando e guarda seu estado.
+        em_execucao: Indica se já existe uma operação em andamento.
+
+    Returns:
+        None. Renderiza o formulário e encaminha ações autorizadas à CLI.
+    """
     origem = st.radio("Origem", ["Municípios e período", "Manifesto JSON"], horizontal=True)
     hoje = datetime.now(DATE_ZONE).date()
     with st.form("coleta", enter_to_submit=False):
@@ -193,7 +274,17 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
 
 
 def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
-    """Permite reenviar os PDFs locais pendentes sem consultar a API de listagem."""
+    """Permite reenviar os PDFs locais pendentes sem consultar a API de listagem.
+
+    O recorte é opcional. A CLI lê o acervo local e registra o resultado da tentativa.
+
+    Args:
+        painel: Controlador que dispara o subcomando de envio.
+        em_execucao: Indica se os botões devem ficar desabilitados.
+
+    Returns:
+        None. Renderiza o formulário e solicita o envio quando confirmado.
+    """
     st.write("Envie os PDFs já coletados que ainda aguardam uma cópia no bucket.")
     with st.form("envio", enter_to_submit=False):
         municipio = st.text_input("Código IBGE (opcional)", placeholder="Ex.: 5208707")
@@ -218,8 +309,14 @@ def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
 
 
 def catalogo() -> None:
-    """Lista as edições do Neon por UF e oferece o PDF escolhido para download."""
-    st.subheader("Diários no Neon")
+    """Lista as edições do Neon por UF e oferece o PDF escolhido para download.
+
+    Lê o DATABASE_URL, pagina por UF e usa o Object Storage apenas se houver solicitação de
+    download.
+
+    Returns:
+        None. Renderiza a página do catálogo e a opção de baixar um PDF confirmado.
+    """
     load_dotenv(ROOT / ".env", override=False)
     dsn = os.getenv("DATABASE_URL")
     if not dsn:
@@ -280,7 +377,16 @@ def catalogo() -> None:
         return
 
     def rotulo(chave: str) -> str:
-        """Distingue edições da mesma data e município pelo número e pelo ID."""
+        """Distingue edições da mesma data e município pelo número e pelo ID.
+
+        A data é formatada para exibição em português.
+
+        Args:
+            chave: ID de uma edição disponível para download na página atual.
+
+        Returns:
+            Rótulo com data, município, número e prefixo do ID.
+        """
         r = disponiveis[chave]
         return f"{r['publicada_em']:%d/%m/%Y} · {r['municipio']} · nº {r['numero'] or '—'} · {chave[:10]}"
 
@@ -307,32 +413,121 @@ def catalogo() -> None:
         )
 
 
+def conversa_edicoes() -> None:
+    """Renderiza a conversa com o agente do catálogo na sessão atual.
+
+    Ao enviar uma pergunta, passa contexto recente ao agente e mostra falhas como mensagens da
+    conversa.
+
+    Returns:
+        None. Renderiza mensagens e registra novos turnos na sessão.
+    """
+    st.subheader("Pergunte aos diários")
+    st.caption("Consulte edições cadastradas no Neon por município e data.")
+    conversas: list[tuple[str, str, bool]] = st.session_state.setdefault("conversa_edicoes", [])
+    if conversas and st.button("Nova conversa", key="edicoes_nova_conversa"):
+        conversas.clear()
+
+    historico = st.container()
+    with historico:
+        for pergunta, resposta, falhou in conversas:
+            with st.chat_message("user"):
+                st.text(pergunta)
+            with st.chat_message("assistant"):
+                if falhou:
+                    st.error(resposta)
+                else:
+                    st.markdown(resposta)
+
+    with st.form("edicoes_pergunta", clear_on_submit=True, enter_to_submit=False):
+        entrada = st.text_area(
+            "Sua pergunta", placeholder="Quantos diários existem para Goiânia?", max_chars=1500
+        )
+        enviar = st.form_submit_button("Perguntar", type="primary")
+    if not enviar:
+        return
+    pergunta = entrada.strip()
+    if not pergunta:
+        st.info("Digite uma pergunta sobre as edições cadastradas.")
+        return
+
+    mensagens: list[agente_edicoes.MensagemEdicoes] = []
+    for anterior, resposta_anterior, falha_anterior in conversas[-6:]:
+        if not falha_anterior:
+            mensagens.extend([
+                {"role": "user", "content": anterior},
+                {"role": "assistant", "content": resposta_anterior},
+            ])
+    mensagens.append({"role": "user", "content": pergunta})
+    load_dotenv(ROOT / ".env", override=False)
+    with historico:
+        with st.chat_message("user"):
+            st.text(pergunta)
+        with st.chat_message("assistant"):
+            try:
+                with st.spinner("Consultando as edições…"):
+                    resposta = asyncio.run(
+                        agente_edicoes.responder_edicoes(mensagens, datetime.now(DATE_ZONE).date())
+                    )
+            except agente_edicoes.ErroAgenteEdicoes as erro:
+                st.error(str(erro))
+                conversas.append((pergunta, str(erro), True))
+            else:
+                st.markdown(resposta)
+                conversas.append((pergunta, resposta, False))
+
+
 def interface() -> None:
-    """Renderiza os controles e acompanha a última tarefa com atualização periódica."""
+    """Renderiza os controles e acompanha a última tarefa com atualização periódica.
+
+    A aba ativa define quais controles e consultas são executados naquele ciclo do Streamlit.
+
+    Returns:
+        None. Monta a página e registra a atualização periódica quando há tarefa ativa.
+    """
     st.set_page_config(page_title="Querido Diário · Coleta", page_icon="📄", layout="centered")
     st.image(ROOT / "assets" / "banner.png", width="stretch", alt="")
     st.title("Querido Diário")
     st.caption("Coleta e consulta de diários municipais")
-    acao = st.radio(
-        "Operação",
-        ["Coletar edições", "Enviar PDFs pendentes", "Histórico", "Diários no Neon"],
-        horizontal=True,
+    aba_coleta, aba_envio, aba_historico, aba_catalogo, aba_conversa = st.tabs(
+        [
+            "📥 Coletar edições",
+            "📤 Enviar PDFs pendentes",
+            "🕘 Histórico",
+            "🗞️ Diários Neon",
+            "💬 Pergunte aos diários",
+        ],
+        key="operacao",
+        on_change="rerun",
     )
-    if acao == "Diários no Neon":
-        catalogo()
+    if aba_catalogo.open:
+        with aba_catalogo:
+            catalogo()
         return
+    if aba_conversa.open:
+        with aba_conversa:
+            conversa_edicoes()
+        return
+    aba_operacao = next(aba for aba in (aba_coleta, aba_envio, aba_historico) if aba.open)
     painel = executor()
 
     @st.fragment(run_every=1 if (estado := painel.estado()) and estado[1] is None else None)
     def controles() -> None:
-        """Atualiza formulários, status, cobertura e o log da última tarefa."""
+        """Atualiza formulários, status, cobertura e o log da última tarefa.
+
+        Quando uma tarefa termina, pede atualização completa para deixar de consultar seu
+        estado periodicamente.
+
+        Returns:
+            None. Renderiza o formulário da aba operacional e o estado atual da CLI.
+        """
         estado_atual = painel.estado()
         executando = bool(estado_atual and estado_atual[1] is None)
         if estado and estado[1] is None and not executando:
             st.rerun()
-        if acao == "Coletar edições":
+        if aba_operacao is aba_coleta:
             coleta(painel, executando)
-        elif acao == "Histórico":
+        elif aba_operacao is aba_historico:
             with st.form("historico", enter_to_submit=False):
                 alvo = st.text_input("ID da execução (deixe vazio para listar as 50 mais recentes)")
                 consultar = st.form_submit_button("Consultar histórico", disabled=executando)
@@ -415,7 +610,8 @@ def interface() -> None:
             else:
                 st.caption("Nenhuma mensagem registrada.")
 
-    controles()
+    with aba_operacao:
+        controles()
 
 
 if __name__ == "__main__":

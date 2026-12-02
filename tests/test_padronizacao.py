@@ -1,4 +1,8 @@
-"""Mantém docstrings e assinaturas anotadas sem depender de ferramentas extras."""
+"""Mantém docstrings e assinaturas anotadas sem depender de ferramentas extras.
+
+Os casos leem a árvore sintática dos arquivos locais. As asserções apontam definições sem
+documentação ou sem anotações na assinatura.
+"""
 
 import ast
 import unittest
@@ -8,10 +12,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class PadronizacaoTest(unittest.TestCase):
-    """Verifica contratos de documentação e tipagem em fontes e testes."""
+    """Verifica contratos de documentação e tipagem em fontes e testes.
+
+    Os casos leem a árvore sintática dos arquivos locais. As asserções apontam definições sem
+    documentação ou sem anotações na assinatura.
+    """
 
     def test_funcoes_classes_e_modulos_documentados(self) -> None:
-        """Exige docstrings e tipos em todas as funções, inclusive privadas e internas."""
+        """Exige docstrings e tipos em todas as funções, inclusive privadas e internas.
+
+        Os casos leem a árvore sintática dos arquivos locais.
+
+        Returns:
+            None. As asserções sinalizam divergências no comportamento descrito.
+        """
         arquivos = [
             ROOT / "app.py",
             *sorted((ROOT / "querido_diario").glob("*.py")),
