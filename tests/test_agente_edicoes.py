@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from agents import Agent, RunConfig
+from agents import Agent, MaxTurnsExceeded, ModelBehaviorError, RunConfig
 from agents.tool_context import ToolContext
 from mcp.types import CallToolResult, TextContent, Tool
 from streamlit.testing.v1 import AppTest
@@ -27,6 +27,79 @@ class AgenteEdicoesTest(unittest.IsolatedAsyncioTestCase):
     As perguntas, as ferramentas MCP e as respostas do modelo são controladas no teste. As
     asserções conferem o SQL produzido ou a conversa exibida pelo Streamlit.
     """
+
+    async def test_primeira_edicao_consulta_data_mais_antiga(self) -> None:
+        """Confere a operação disponível ao modelo para buscar a primeira edição.
+
+        O transporte simula uma edição no acervo de Goiânia. A consulta deve usar
+        a data em ordem crescente e buscar uma única linha.
+
+        Returns:
+            None. Valida o SQL, o limite e a data devolvida pela ferramenta.
+        """
+        servidor = AsyncMock()
+        linha = {"publicada_em": "2020-01-02", "url_original": "https://example.org/edicao"}
+        servidor.call_tool.return_value = CallToolResult(
+            content=[TextContent(type="text", text=json.dumps([linha]))]
+        )
+        ferramenta = next(
+            t
+            for t in agente_edicoes.montar_ferramentas_edicoes(
+                servidor, {"database_name": "acervo"}
+            )
+            if t.name == "consultar_edicoes"
+        )
+        self.assertIn("primeira", ferramenta.params_json_schema["properties"]["operacao"]["enum"])
+        argumentos = json.dumps({"operacao": "primeira", "municipio_id": "5208707"})
+        contexto = ToolContext(
+            context=None, tool_name=ferramenta.name, tool_call_id="local", tool_arguments=argumentos
+        )
+        self.assertEqual(await ferramenta.on_invoke_tool(contexto, argumentos), [linha])
+        servidor.call_tool.assert_awaited_once_with(
+            "run_sql",
+            {
+                "database_name": "acervo",
+                "max_rows": 1,
+                "sql": f"SELECT {agente_edicoes.COLUNAS_EDICAO} FROM querido_diario.edicoes "
+                "WHERE municipio_id = '5208707' ORDER BY publicada_em ASC, id ASC LIMIT 1",
+            },
+        )
+
+    async def test_diagnostico_distingue_falhas_do_sdk(self) -> None:
+        """Preserva a categoria de erro do SDK no diagnóstico exibido pelo painel.
+
+        Os casos simulam excesso de turnos e argumentos inválidos. Os detalhes
+        brutos fornecidos pela exceção ficam fora da mensagem.
+
+        Returns:
+            None. Valida a mensagem pública de cada caso.
+        """
+        servidor = AsyncMock()
+        mensagens: list[agente_edicoes.MensagemEdicoes] = [
+            {"role": "user", "content": "Qual a data do primeiro diário oficial de Goiânia?"}
+        ]
+        with (
+            patch.dict("os.environ", {"OPENAI_API_KEY": "local"}, clear=True),
+            patch.object(agente_edicoes, "_servidor_neon", return_value=(servidor, {})),
+            patch.object(agente_edicoes, "_preparar_destino", new=AsyncMock(return_value={})),
+        ):
+            for classe, texto in (
+                (MaxTurnsExceeded, "limite de 6 turnos"),
+                (ModelBehaviorError, "ferramenta de forma inválida"),
+            ):
+                with (
+                    self.subTest(classe=classe.__name__),
+                    patch.object(
+                        agente_edicoes.Runner,
+                        "run",
+                        new=AsyncMock(side_effect=classe("detalhes internos")),
+                    ),
+                    self.assertRaises(agente_edicoes.ErroAgenteEdicoes) as captura,
+                ):
+                    await agente_edicoes.responder_edicoes(mensagens, date(2026, 12, 2))
+                self.assertIn(texto, str(captura.exception))
+                self.assertIn(classe.__name__, str(captura.exception))
+                self.assertNotIn("detalhes internos", str(captura.exception))
 
     async def test_contagem_de_goiania_sem_periodo(self) -> None:
         """Conta o histórico do município em um projeto fixo em modo de leitura.
@@ -139,7 +212,7 @@ class ConversaEdicoesTest(unittest.TestCase):
             patch("dotenv.load_dotenv"),
             patch("querido_diario.banco.conectar") as conectar_banco,
         ):
-            tela = AppTest.from_file(str(ROOT / "app.py")).run()
+            tela = AppTest.from_file(str(ROOT / "app.py"))
             tela.session_state["operacao"] = "💬 Pergunte aos diários"
             tela.run()
             resposta.assert_not_awaited()

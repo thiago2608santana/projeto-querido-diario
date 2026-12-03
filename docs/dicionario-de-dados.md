@@ -86,9 +86,14 @@ o vetor remoto.
 
 ```mermaid
 erDiagram
-    EDICOES ||--o{ TRECHOS : contem
+    EDICOES ||..o{ TRECHOS : "contém"
     TRECHOS ||--o{ VETORES : "tem confirmações"
+    EDICOES ||..o{ REFERENCIAS_EDICAO : "tem referências"
+    EXECUCOES ||..o{ EVENTOS_EXECUCAO : registra
 ```
+
+`eventos_execucao.edicao_id` é uma referência lógica. O banco pode registrar
+um evento de falha antes de existir uma linha correspondente em `edicoes`.
 
 ## `querido_diario.execucoes`
 

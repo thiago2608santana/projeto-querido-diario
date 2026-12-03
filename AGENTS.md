@@ -18,12 +18,15 @@
 
 - `app.py` é a interface Streamlit. Reutilize os comandos da CLI para executar a coleta e enviar PDFs. Mantenha a configuração no `.env` e os resultados da CLI em JSON.
 - Inicie com `uv run --locked python -m streamlit run app.py --server.address 127.0.0.1`.
-
 - A consulta de cobertura reutiliza a API pública, sem exigir acesso ao Neon. Diferencie resultados vazios de falhas da API.
-
 - Mantenha a lista local das 27 capitais e seus códigos IBGE em `querido_diario/capitais.py`. O painel combina a seleção com os códigos manuais, remove duplicatas e usa a mesma lista de municípios para verificar cobertura ou iniciar a coleta. Nos resultados de cobertura, mostre o nome e a UF das capitais junto ao código IBGE.
+- Mantenha o envio por Enter desativado. Registre coletas e envios em `execucoes` e `eventos_execucao`. Confirme o evento de edição na mesma transação dos dados.
 
-- Mantenha o envio por Enter desativado. Registre coletas e envios em `execucoes` e `eventos_execucao`; confirme o evento de edição na mesma transação dos dados. A cobertura continua independente do Neon.
+## Agente de perguntas
+
+- `app.py` mantém a conversa na sessão Streamlit. `tools/agente_edicoes.py` executa o agente de catálogo via OpenAI Agents SDK e o Neon MCP em modo somente leitura. O escopo da aba é `querido_diario.edicoes`, com metadados e links de origem. A busca de trechos fica no pipeline e no notebook de RAG.
+- Preserve as ferramentas tipadas e monte os `SELECT` no aplicativo a partir de argumentos validados. Fixe o destino pela configuração do ambiente e preserve a distinção entre falha de consulta e resultado vazio. Exiba diagnósticos sem credenciais.
+- Ao alterar esse fluxo, mantenha a configuração e o diagrama de sequência no README alinhados ao código. Valide a seleção de contexto, as consultas e os erros com clientes simulados.
 
 ## Notebooks de estudo
 

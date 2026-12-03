@@ -100,26 +100,11 @@ class CatalogoTest(unittest.TestCase):
             patch.object(StoragePDF, "do_ambiente") as configurar,
         ):
             tela = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py")).run()
-            listar.assert_not_called()
             abas = [aba.label for aba in tela.tabs]
-            self.assertEqual(
-                abas,
-                [
-                    "📥 Coletar edições",
-                    "📤 Enviar PDFs pendentes",
-                    "🕘 Histórico",
-                    "🗞️ Diários Neon",
-                    "💬 Pergunte aos diários",
-                ],
-            )
-            self.assertEqual(tela.tabs[0].button[0].label, "Iniciar coleta")
-            for indice, botao in ((1, "Enviar PDFs"), (2, "Consultar histórico")):
-                tela.session_state["operacao"] = abas[indice]
-                tela.run()
-                self.assertEqual(tela.tabs[indice].button[0].label, botao)
-                listar.assert_not_called()
-            tela.session_state["operacao"] = abas[3]
-            tela.run()
+            self.assertEqual(abas, ["🗞️ Diários Neon", "💬 Pergunte aos diários", "⚙️ Operações"])
+            self.assertEqual(tela.expander[0].label, "Sobre o acervo")
+            self.assertEqual(tela.tabs[0].selectbox[0].label, "Estado (UF)")
+            self.assertTrue(tela.tabs[0].selectbox[0].proto.help)
             self.assertEqual(listar.call_args.args[1:], (None, 1, 25))
             tela.selectbox[0].select("ES").run()
             tela.number_input[0].set_value(2).run()
@@ -133,4 +118,20 @@ class CatalogoTest(unittest.TestCase):
             self.assertEqual(listar.call_args.args[1:], ("GO", 1, 25))
             self.assertEqual(len(tela.get("download_button")), 0)
             self.assertEqual(len(tela.dataframe), 1)
+
+            listar.reset_mock()
+            tela.session_state["operacao"] = abas[2]
+            tela.run()
+            rotinas = tela.tabs[2].tabs
+            self.assertEqual(
+                [aba.label for aba in rotinas],
+                ["📥 Coletar edições", "📤 Enviar PDFs pendentes", "🕘 Histórico"],
+            )
+            self.assertEqual(rotinas[0].button[0].label, "Iniciar coleta")
+            self.assertTrue(rotinas[0].text_input[0].proto.help)
+            for indice, botao in ((1, "Enviar PDFs"), (2, "Consultar histórico")):
+                tela.session_state["rotina_operacional"] = rotinas[indice].label
+                tela.run()
+                self.assertEqual(tela.tabs[2].tabs[indice].button[0].label, botao)
+            listar.assert_not_called()
             self.assertFalse(tela.exception)

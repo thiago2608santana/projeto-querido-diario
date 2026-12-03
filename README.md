@@ -1,28 +1,54 @@
-# Querido Diário · coleta e busca
+# Querido Diário · coleta, busca e perguntas
 
 Pipeline em Python 3.13 para guardar edições dos diários oficiais municipais,
 baixar o arquivo original e o TXT quando disponíveis e pesquisar o acervo com
 citações. O **Neon** guarda metadados e trechos pesquisáveis. Os arquivos ficam
 no **acervo local**. Quando configurado, o **Neon Object Storage** também
-recebe uma cópia dos PDFs. O **Pinecone** guarda vetores e referências aos trechos.
+recebe uma cópia dos PDFs. O **Pinecone** guarda vetores associados aos trechos.
+No painel Streamlit, a aba **Pergunte aos diários** responde perguntas sobre
+o catálogo de edições no Neon.
 
 ## Arquitetura
 
+`app.py` chama a CLI para verificar cobertura, coletar edições, enviar PDFs
+pendentes e consultar o histórico. **Diários Neon** lê o catálogo diretamente
+do Postgres e baixa PDFs confirmados no Object Storage. **Pergunte aos diários**
+usa o [fluxo do agente](#pergunte-aos-diários).
+
+### Coleta, armazenamento e indexação
+
 ```mermaid
-flowchart LR
-    QD["Querido Diário<br/>GET /gazettes"] --> Sync["sync<br/>município e período"]
-    Sync --> Arquivos["Acervo local<br/>PDF, TXT e outros originais"]
-    Arquivos --> Upload["Upload de PDFs"] --> Bucket["Neon Object Storage"]
-    Upload --> Neon
-    Sync --> Neon["Neon Postgres<br/>edições, trechos e índice textual"]
-    Arquivos -. "PDF sem TXT, com --docling" .-> Sync
-    Neon --> Indexar["indexar<br/>lotes pendentes"]
-    Indexar --> Embed["OpenAI ou Ollama<br/>embeddings"]
-    Embed --> Pinecone["Pinecone<br/>vetores e IDs"]
-    Consulta["Consulta ou agente"] --> Busca["buscar<br/>lexical, semântica ou híbrida"]
-    Busca --> Neon
-    Busca --> Pinecone
-    Busca --> Saida["JSON<br/>evidência, edição e links"]
+flowchart TD
+    QD["API do Querido Diário"] -->|"Listagem de edições"| Sync["CLI sync"]
+    Manifesto["Manifesto JSON"] -->|"Listagem alternativa"| Sync
+    QD -->|"Disponibilidade na fonte"| Cobertura["CLI cobertura"]
+    Originais["Links dos arquivos"] -->|"Downloads"| Sync
+    Sync --> Arquivos["Acervo local"]
+    Sync -->|"Edições, trechos e eventos"| Neon["Neon Postgres"]
+    Sync -->|"Quando configurado"| Upload["Envio de PDFs"]
+    CLIEnvio["CLI enviar-pdfs"] --> Upload
+    Arquivos -->|"PDFs locais"| Upload
+    Upload --> Bucket["Neon Object Storage"]
+    Upload -->|"Confirmação e eventos"| Neon
+    Neon -->|"Trechos pendentes"| Indexar["CLI indexar"]
+    Indexar -->|"Geração de embeddings"| Embed["OpenAI ou Ollama"]
+    Indexar -->|"Upsert por ID de trecho"| Pinecone["Pinecone"]
+    Indexar -->|"Confirmação após upsert"| Neon
+```
+
+### Busca de trechos pela CLI
+
+```mermaid
+flowchart TD
+    Busca["CLI buscar"] -->|"Lexical ou híbrida"| Lexical["Busca textual no Neon"]
+    Busca -->|"Semântica ou híbrida"| Embedding["Embedding da consulta"]
+    Embedding --> Pinecone["IDs de trechos no Pinecone"]
+    Pinecone --> Recuperar["Texto e referências no Neon"]
+    Lexical -->|"Lexical"| Resultado["Resultados JSON"]
+    Recuperar -->|"Semântica"| Resultado
+    Lexical -->|"Híbrida"| Fusao["Fusão de rankings RRF"]
+    Recuperar -->|"Híbrida"| Fusao
+    Fusao --> Resultado
 ```
 
 ## Configuração
@@ -59,8 +85,11 @@ Se um servidor já estava aberto, encerre-o com Ctrl+C e inicie novamente
 com o comando acima. O painel usa o Python do `.venv` do projeto para
 executar a CLI quando esse ambiente existe.
 
-O painel abre na aba **Coletar edições**. Use as abas **Enviar PDFs pendentes**,
-**Histórico**, **Diários Neon** e **Pergunte aos diários** para acessar as demais operações.
+O painel abre em **Diários Neon**, com uma apresentação do projeto e a seção
+**Sobre o acervo** acima das abas. Use **Pergunte aos diários** para conversar
+sobre o catálogo. A aba **Operações** reúne **Coletar edições**, **Enviar PDFs
+pendentes** e **Histórico**. Os ícones de ajuda ao lado dos campos explicam
+como preenchê-los.
 
 - **Coletar edições** aceita seleção múltipla das 27 capitais por nome ou
   código IBGE, códigos manuais para outros municípios e um período. Também aceita um manifesto JSON
@@ -84,16 +113,8 @@ O painel abre na aba **Coletar edições**. Use as abas **Enviar PDFs pendentes*
   e depois em **Baixar PDF**. O servidor lê o objeto do bucket configurado no
   `.env`, verifica o SHA-256 e entrega o arquivo ao navegador. A listagem exige
   acesso de leitura ao Postgres, e o download exige leitura no Object Storage.
-- **Pergunte aos diários** aceita perguntas como “Quantos diários existem para
-  Goiânia?” e continua a conversa com perguntas como “E em novembro de 2026?”.
-  A contagem cobre as edições cadastradas em `querido_diario.edicoes`. Sem
-  período na pergunta, a consulta cobre todo o histórico do município no acervo.
-  A aba usa o Neon MCP oficial em modo somente leitura e o OpenAI Agents SDK.
-  Configure `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` e
-  `OPENAI_API_KEY` conforme o `.env.example`. Para um acervo fora da branch
-  padrão, configure `NEON_BRANCH_ID`. `NEON_ROLE_NAME` e `OPENAI_MODEL_NAME`
-  são opcionais. A conversa fica na sessão do painel. A pergunta, o contexto
-  recente e os metadados retornados pelas ferramentas são enviados à OpenAI.
+- **Pergunte aos diários** conta, lista e localiza edições no catálogo do Neon.
+  Veja a [configuração e o fluxo da conversa](#pergunte-aos-diários).
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
 - O painel mostra o registro durante a execução e o resumo ao final. Use
@@ -127,10 +148,66 @@ ou do banco pode deixar a execução **aberta**, com os eventos já confirmados.
 Se o Postgres falhar ao registrar uma retentativa, a coleta informa no log a
 etapa e o motivo HTTP e a operação é interrompida.
 
-O painel é local, sem autenticação, e executa uma tarefa de cada vez por
-servidor Streamlit. Deixe o servidor aberto durante a execução. O painel
+O painel é local, sem autenticação, e executa um subprocesso da CLI de cada vez
+por servidor Streamlit. Deixe o servidor aberto durante a execução. O painel
 mantém o log textual da última tarefa em arquivos temporários. As execuções de
-coleta e envio podem ser consultadas no histórico do Neon. A busca e a indexação no Pinecone continuam disponíveis na CLI.
+coleta e envio podem ser consultadas no histórico do Neon. A busca de trechos
+e a indexação continuam disponíveis na CLI.
+
+## Pergunte aos diários
+
+Use a aba para perguntas sobre as edições cadastradas em `querido_diario.edicoes`.
+Por exemplo, pergunte “Quantos diários existem para Goiânia?” e depois “E em
+novembro de 2026?”. As datas são inclusivas. Uma contagem sem período cobre todo
+o histórico cadastrado para o município. Ao mencionar uma edição, o agente é
+instruído a citar o link original. Para pesquisar o conteúdo publicado, use
+[`buscar`](#indexar-e-buscar) ou o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
+
+Configure `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` e
+`OPENAI_API_KEY` no `.env`, conforme [`.env.example`](.env.example). Para usar
+uma branch específica, informe o ID `br-…` em `NEON_BRANCH_ID`. Use
+`NEON_ROLE_NAME` para selecionar um papel do Postgres e `OPENAI_MODEL_NAME` para
+trocar o modelo de conversa, cujo padrão é `gpt-6-luna`. A integração usa o
+Neon MCP oficial com projeto fixo e modo somente leitura.
+[Documentação do Neon MCP](https://neon.com/docs/ai/neon-mcp-server).
+
+`tools/agente_edicoes.py` fornece três ferramentas tipadas ao modelo via OpenAI
+Agents SDK. `localizar_municipio` resolve o código IBGE por nome e UF.
+`consultar_edicoes` conta, lista até 25 edições recentes ou retorna a edição
+mais antiga do recorte. `obter_edicao` consulta uma edição pelo ID. O módulo
+valida os argumentos, monta os `SELECT` predefinidos e chama `run_sql` pelo MCP.
+O acesso ao catálogo nessa aba usa as credenciais MCP.
+
+```mermaid
+sequenceDiagram
+    participant P as Streamlit
+    participant A as Agente local
+    participant O as OpenAI Responses
+    participant M as Neon MCP
+    participant N as Neon Postgres
+    P->>A: Pergunta, contexto recente e data de referência
+    A->>M: Abrir sessão e verificar o contrato de run_sql
+    M-->>A: Argumentos aceitos
+    A->>O: Mensagens e ferramentas tipadas
+    loop Chamadas de ferramenta quando necessárias
+        O-->>A: Operação e argumentos
+        A->>M: run_sql com SELECT preparado
+        M->>N: Consultar querido_diario.edicoes
+        N-->>M: Linhas do catálogo
+        M-->>A: Resultado da consulta
+        A->>O: Contagem ou metadados e links
+    end
+    O-->>A: Resposta em português
+    A-->>P: Exibir resposta na conversa
+```
+
+O painel envia a pergunta e os pares bem-sucedidos entre as últimas seis
+interações da sessão. A OpenAI recebe esse contexto e os resultados das
+ferramentas. O aplicativo desativa o rastreamento do Agents SDK e solicita
+`store=False` na API Responses. **Nova conversa** limpa o histórico da sessão.
+Cada pergunta abre e fecha a própria sessão MCP. O agente tem limite de seis
+turnos por pergunta. Falhas de configuração, consulta ou modelo aparecem como
+erros na conversa. Uma consulta bem-sucedida pode retornar um recorte vazio.
 
 ## Coletar edições
 
@@ -184,13 +261,26 @@ sequenceDiagram
     participant C as Coletor
     participant Q as Querido Diário
     participant A as Acervo local
-    participant N as Neon
-    C->>Q: Listar edições por município e data
+    participant N as Neon Postgres
+    participant S as Neon Object Storage
+    alt Coleta por município e data
+        C->>Q: Listar edições no período
+        Q-->>C: Registros da API
+    else Coleta por manifesto
+        C->>C: Ler registros do manifesto
+    end
     loop Para cada edição
-        C->>N: Consultar registro existente
-        C->>Q: Baixar original e TXT faltantes
-        C->>A: Gravar arquivos por SHA-256
-        C->>N: Gravar metadados e trechos em transação
+        C->>N: Bloquear edição e consultar registro
+        C->>A: Verificar arquivos já registrados
+        opt Arquivo disponível na fonte para baixar
+            C->>Q: Baixar original ou TXT
+            C->>A: Gravar arquivos por SHA-256
+        end
+        C->>N: Confirmar edição, trechos e evento em transação
+        opt PDF local e envio configurado
+            C->>S: Confirmar ou enviar objeto
+            C->>N: Registrar referência remota e evento de storage
+        end
     end
 ```
 
@@ -270,6 +360,10 @@ permanecer no Pinecone até a manutenção do namespace. Se usar OpenAI, o coman
 `indexar` envia os trechos e a busca semântica envia a consulta à API de embeddings.
 
 ## Comparar agentes do Neon
+
+Os notebooks comparam dois protótipos de consulta ao catálogo, um com SQL
+direto e outro com MCP. Para a implementação do painel, veja
+[`tools/agente_edicoes.py`](tools/agente_edicoes.py).
 
 Abra [o notebook SQL](notebooks/exploracao_agente_neon.ipynb) e
 [o notebook MCP](notebooks/exploracao_agente_neon_mcp.ipynb) com o kernel
@@ -407,15 +501,19 @@ Consulte o [dicionário de dados](docs/dicionario-de-dados.md) para ver todas as
 | `querido_diario.edicoes` | Código IBGE, município, UF, datas, edição, indicador de edição extra, checksums, links, caminhos, formato e metadados da API em JSONB. |
 | `querido_diario.trechos` | Texto em segmentos com sobreposição, posição na edição e índice textual. |
 | `querido_diario.vetores` | Confirmações por trecho e configuração de indexação. |
+| `querido_diario.execucoes` e `querido_diario.eventos_execucao` | Histórico de coletas e envios de PDFs. |
+| `querido_diario.referencias_edicao` | IDs alternativos e metadados da origem. |
 | `querido_diario/__main__.py` | CLI, configuração, validação dos argumentos e saída JSON. |
 | `querido_diario/fonte.py` | HTTP, paginação, retentativas e arquivamento atômico. |
 | `querido_diario/coleta.py` | Identificação da edição, resolução dos arquivos, Docling e divisão do texto. |
 | `querido_diario/banco.py` e `schema.sql` | Esquema, transações, persistência e busca lexical. |
 | `querido_diario/storage.py` | Upload idempotente de PDFs e confirmação da referência remota. |
+| `querido_diario/historico.py` | Registro e consulta de execuções e eventos operacionais. |
 | `querido_diario/vetores.py` | Embeddings, indexação, recuperação e fusão de resultados. |
 | `querido_diario/tipos.py` | Contratos de edições, filtros, resultados e conexão com o banco. |
 | `querido_diario/capitais.py` | Catálogo local das capitais e rótulos para seleção no painel. |
-| `app.py` | Interface Streamlit e controle do subprocesso da CLI. |
+| `app.py` | Abas Streamlit, controle do subprocesso da CLI, catálogo e sessão da conversa. |
+| `tools/agente_edicoes.py` | Agente de catálogo, ferramentas tipadas e consultas somente leitura pelo Neon MCP. |
 
 Valide a instalação com `uv run --locked python -m querido_diario --help`.
 Para executar os testes sem serviços externos, rode

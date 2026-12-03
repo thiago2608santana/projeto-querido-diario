@@ -221,6 +221,7 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
             municipios = st.text_input(
                 "Outros códigos IBGE (opcional)",
                 placeholder="Ex.: 3509502",
+                help="Digite códigos municipais de sete dígitos separados por vírgula ou espaço.",
             )
             esquerda, direita = st.columns(2)
             inicio = esquerda.date_input(
@@ -229,13 +230,18 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
             fim = direita.date_input("Data final", hoje, format="DD/MM/YYYY")
             arquivo = None
         else:
-            arquivo = st.file_uploader("Manifesto com a lista de edições", type=["json"])
+            arquivo = st.file_uploader(
+                "Manifesto com a lista de edições",
+                type=["json"],
+                help="Use um arquivo JSON de até 5 MB com a lista de edições no campo `gazettes`.",
+            )
         storage = st.checkbox("Enviar PDFs ao bucket configurado", value=True)
         docling = st.checkbox("Extrair texto com Docling quando o TXT estiver indisponível")
         iniciar = st.form_submit_button("Iniciar coleta", type="primary", disabled=em_execucao)
         verificar = origem == "Municípios e período" and st.form_submit_button(
             "Verificar cobertura",
             disabled=em_execucao,
+            help="Verifica a disponibilidade na API pública do Querido Diário sem coletar edições.",
         )
     if verificar:
         try:
@@ -287,7 +293,11 @@ def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
     """
     st.write("Envie os PDFs já coletados que ainda aguardam uma cópia no bucket.")
     with st.form("envio", enter_to_submit=False):
-        municipio = st.text_input("Código IBGE (opcional)", placeholder="Ex.: 5208707")
+        municipio = st.text_input(
+            "Código IBGE (opcional)",
+            placeholder="Ex.: 5208707",
+            help="Digite um código municipal de sete dígitos ou deixe em branco para incluir todos.",
+        )
         esquerda, direita = st.columns(2)
         inicio = esquerda.date_input("Data inicial (opcional)", value=None, format="DD/MM/YYYY")
         fim = direita.date_input("Data final (opcional)", value=None, format="DD/MM/YYYY")
@@ -335,6 +345,7 @@ def catalogo() -> None:
                 format_func=lambda sigla: "Todos os estados"
                 if sigla is None
                 else sigla or "Sem UF",
+                help="A opção Sem UF reúne as edições cadastradas sem sigla de estado.",
             )
             total = sum(contagens.values()) if uf is None else contagens[uf]
             paginas = (total + tamanho - 1) // tamanho
@@ -422,8 +433,10 @@ def conversa_edicoes() -> None:
     Returns:
         None. Renderiza mensagens e registra novos turnos na sessão.
     """
-    st.subheader("Pergunte aos diários")
-    st.caption("Consulte edições cadastradas no Neon por município e data.")
+    st.caption(
+        "O agente consulta datas, municípios e links das edições cadastradas. "
+        "Para ler os atos publicados, abra o documento original no catálogo."
+    )
     conversas: list[tuple[str, str, bool]] = st.session_state.setdefault("conversa_edicoes", [])
     if conversas and st.button("Nova conversa", key="edicoes_nova_conversa"):
         conversas.clear()
@@ -441,7 +454,10 @@ def conversa_edicoes() -> None:
 
     with st.form("edicoes_pergunta", clear_on_submit=True, enter_to_submit=False):
         entrada = st.text_area(
-            "Sua pergunta", placeholder="Quantos diários existem para Goiânia?", max_chars=1500
+            "Sua pergunta",
+            placeholder="Quantos diários existem para Goiânia?",
+            max_chars=1500,
+            help="Experimente informar o município e um período para delimitar a consulta.",
         )
         enviar = st.form_submit_button("Perguntar", type="primary")
     if not enviar:
@@ -454,10 +470,12 @@ def conversa_edicoes() -> None:
     mensagens: list[agente_edicoes.MensagemEdicoes] = []
     for anterior, resposta_anterior, falha_anterior in conversas[-6:]:
         if not falha_anterior:
-            mensagens.extend([
-                {"role": "user", "content": anterior},
-                {"role": "assistant", "content": resposta_anterior},
-            ])
+            mensagens.extend(
+                [
+                    {"role": "user", "content": anterior},
+                    {"role": "assistant", "content": resposta_anterior},
+                ]
+            )
     mensagens.append({"role": "user", "content": pergunta})
     load_dotenv(ROOT / ".env", override=False)
     with historico:
@@ -478,36 +496,47 @@ def conversa_edicoes() -> None:
 
 
 def interface() -> None:
-    """Renderiza os controles e acompanha a última tarefa com atualização periódica.
-
-    A aba ativa define quais controles e consultas são executados naquele ciclo do Streamlit.
-
-    Returns:
-        None. Monta a página e registra a atualização periódica quando há tarefa ativa.
-    """
-    st.set_page_config(page_title="Querido Diário · Coleta", page_icon="📄", layout="centered")
+    """Apresenta o acervo e renderiza a área selecionada no painel."""
+    st.set_page_config(page_title="Querido Diário", page_icon="📄", layout="centered")
     st.image(ROOT / "assets" / "banner.png", width="stretch", alt="")
     st.title("Querido Diário")
-    st.caption("Coleta e consulta de diários municipais")
-    aba_coleta, aba_envio, aba_historico, aba_catalogo, aba_conversa = st.tabs(
-        [
-            "📥 Coletar edições",
-            "📤 Enviar PDFs pendentes",
-            "🕘 Histórico",
-            "🗞️ Diários Neon",
-            "💬 Pergunte aos diários",
-        ],
+    st.markdown(
+        "Explore as edições de diários oficiais municipais reunidas neste projeto. "
+        "Filtre por estado, acesse as publicações originais ou faça perguntas sobre o catálogo."
+    )
+    with st.expander("Sobre o acervo", icon="ℹ️"):
+        st.markdown(
+            "O acervo reúne edições da API do Querido Diário. A cobertura varia por "
+            "município e período. Use o link **Original** na coluna **Fonte** para acessar "
+            "a publicação. As edições com PDF confirmado também podem ser baixadas pelo painel."
+        )
+    aba_catalogo, aba_conversa, aba_operacoes = st.tabs(
+        ["🗞️ Diários Neon", "💬 Pergunte aos diários", "⚙️ Operações"],
         key="operacao",
         on_change="rerun",
     )
     if aba_catalogo.open:
         with aba_catalogo:
             catalogo()
-        return
-    if aba_conversa.open:
+    elif aba_conversa.open:
         with aba_conversa:
             conversa_edicoes()
-        return
+    else:
+        with aba_operacoes:
+            operacoes()
+
+
+def operacoes() -> None:
+    """Mostra as rotinas operacionais e acompanha a última tarefa da CLI."""
+    aba_coleta, aba_envio, aba_historico = st.tabs(
+        [
+            "📥 Coletar edições",
+            "📤 Enviar PDFs pendentes",
+            "🕘 Histórico",
+        ],
+        key="rotina_operacional",
+        on_change="rerun",
+    )
     aba_operacao = next(aba for aba in (aba_coleta, aba_envio, aba_historico) if aba.open)
     painel = executor()
 
@@ -529,7 +558,10 @@ def interface() -> None:
             coleta(painel, executando)
         elif aba_operacao is aba_historico:
             with st.form("historico", enter_to_submit=False):
-                alvo = st.text_input("ID da execução (deixe vazio para listar as 50 mais recentes)")
+                alvo = st.text_input(
+                    "ID da execução (opcional)",
+                    help="Cole o ID para ver os eventos ou deixe em branco para listar as últimas 50.",
+                )
                 consultar = st.form_submit_button("Consultar histórico", disabled=executando)
             if consultar:
                 try:
