@@ -510,10 +510,16 @@ def interface() -> None:
             "município e período. Use o link **Original** na coluna **Fonte** para acessar "
             "a publicação. As edições com PDF confirmado também podem ser baixadas pelo painel."
         )
-    aba_catalogo, aba_conversa, aba_operacoes = st.tabs(
-        ["🗞️ Diários Neon", "💬 Pergunte aos diários", "⚙️ Operações"],
-        key="operacao",
-        on_change="rerun",
+    load_dotenv(ROOT / ".env", override=False)
+    configurar_operacoes = getattr(
+        st.secrets, "QD_HABILITAR_OPERACOES", os.getenv("QD_HABILITAR_OPERACOES", "true")
+    )
+    habilitar_operacoes = str(configurar_operacoes).strip().lower() == "true"
+    rotulos = ["🗞️ Diários Neon", "💬 Pergunte aos diários"]
+    if habilitar_operacoes:
+        rotulos.append("⚙️ Operações")
+    aba_catalogo, aba_conversa, *abas_operacionais = st.tabs(
+        rotulos, key="operacao", on_change="rerun"
     )
     if aba_catalogo.open:
         with aba_catalogo:
@@ -521,8 +527,8 @@ def interface() -> None:
     elif aba_conversa.open:
         with aba_conversa:
             conversa_edicoes()
-    else:
-        with aba_operacoes:
+    elif abas_operacionais and abas_operacionais[0].open:
+        with abas_operacionais[0]:
             operacoes()
 
 

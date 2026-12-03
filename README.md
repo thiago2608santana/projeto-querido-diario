@@ -56,8 +56,8 @@ flowchart TD
 Execute os comandos abaixo a partir da raiz do projeto.
 
 1. Rode `uv sync --locked` para instalar as versões de `uv.lock`.
-2. Use `.env.example` como referência para complementar o `.env` existente.
-   A busca lexical e a coleta exigem apenas `DATABASE_URL`, com uma conta do
+2. Configure `DATABASE_URL` no `.env` na raiz do projeto. Para a busca lexical
+   e a coleta, basta essa variável com uma conta do
    Neon autorizada a criar o esquema. Prefira a URL fornecida pelo Neon com TLS.
    Variáveis exportadas no terminal têm precedência sobre o `.env`.
 3. Rode `uv run --locked python -m querido_diario init` para criar o esquema
@@ -90,6 +90,16 @@ O painel abre em **Diários Neon**, com uma apresentação do projeto e a seçã
 sobre o catálogo. A aba **Operações** reúne **Coletar edições**, **Enviar PDFs
 pendentes** e **Histórico**. Os ícones de ajuda ao lado dos campos explicam
 como preenchê-los.
+
+No **Streamlit Community Cloud**, adicione esta configuração no nível raiz de
+**Settings → Secrets** para disponibilizar apenas as abas de consulta:
+
+```toml
+QD_HABILITAR_OPERACOES = "false"
+```
+
+O painel local habilita **Operações** por padrão. Você também pode desabilitar
+a aba localmente com `QD_HABILITAR_OPERACOES=false` no `.env`.
 
 - **Coletar edições** aceita seleção múltipla das 27 capitais por nome ou
   código IBGE, códigos manuais para outros municípios e um período. Também aceita um manifesto JSON
@@ -164,7 +174,7 @@ instruído a citar o link original. Para pesquisar o conteúdo publicado, use
 [`buscar`](#indexar-e-buscar) ou o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
 
 Configure `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` e
-`OPENAI_API_KEY` no `.env`, conforme [`.env.example`](.env.example). Para usar
+`OPENAI_API_KEY` no `.env`. Para usar
 uma branch específica, informe o ID `br-…` em `NEON_BRANCH_ID`. Use
 `NEON_ROLE_NAME` para selecionar um papel do Postgres e `OPENAI_MODEL_NAME` para
 trocar o modelo de conversa, cujo padrão é `gpt-6-luna`. A integração usa o

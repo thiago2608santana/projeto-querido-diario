@@ -135,3 +135,20 @@ class CatalogoTest(unittest.TestCase):
                 self.assertEqual(tela.tabs[2].tabs[indice].button[0].label, botao)
             listar.assert_not_called()
             self.assertFalse(tela.exception)
+
+    def test_painel_de_consulta_desabilita_operacoes(self) -> None:
+        """Mantém o catálogo e a conversa quando o deploy desabilita as operações."""
+        with (
+            patch.dict("os.environ", {"DATABASE_URL": "teste", "QD_HABILITAR_OPERACOES": "true"}),
+            patch("querido_diario.banco.conectar", return_value=nullcontext(Mock())),
+            patch("querido_diario.banco.catalogo_por_uf", return_value={}),
+        ):
+            tela = AppTest.from_file(str(Path(__file__).resolve().parents[1] / "app.py"))
+            tela.secrets["QD_HABILITAR_OPERACOES"] = "false"
+            tela.run()
+            self.assertEqual(
+                [aba.label for aba in tela.tabs], ["🗞️ Diários Neon", "💬 Pergunte aos diários"]
+            )
+            self.assertEqual(tela.tabs[0].info[0].value, "Nenhuma edição cadastrada no Neon.")
+            self.assertNotIn("rotina_operacional", tela.session_state)
+            self.assertFalse(tela.exception)
