@@ -169,7 +169,12 @@ e a indexação continuam disponíveis na CLI.
 Use a aba para perguntas sobre as edições cadastradas em `querido_diario.edicoes`.
 Por exemplo, pergunte “Quantos diários existem para Goiânia?” e depois “E em
 novembro de 2026?”. As datas são inclusivas. Uma contagem sem período cobre todo
-o histórico cadastrado para o município. Ao mencionar uma edição, o agente é
+o histórico do recorte solicitado. Para saber quantos municípios estão
+representados no acervo, pergunte “Quantos municípios diferentes existem no
+acervo?”. Cada código IBGE com pelo menos uma edição cadastrada conta uma vez.
+Para ver os nomes e as UFs, pergunte “Quais municípios existem no acervo?”.
+A lista vem em ordem alfabética, com até 50 municípios por página.
+Ao mencionar uma edição, o agente é
 instruído a citar o link original. Para pesquisar o conteúdo publicado, use
 [`buscar`](#indexar-e-buscar) ou o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
 
@@ -181,10 +186,12 @@ trocar o modelo de conversa, cujo padrão é `gpt-6-luna`. A integração usa o
 Neon MCP oficial com projeto fixo e modo somente leitura.
 [Documentação do Neon MCP](https://neon.com/docs/ai/neon-mcp-server).
 
-`tools/agente_edicoes.py` fornece três ferramentas tipadas ao modelo via OpenAI
+`tools/agente_edicoes.py` fornece quatro ferramentas tipadas ao modelo via OpenAI
 Agents SDK. `localizar_municipio` resolve o código IBGE por nome e UF.
-`consultar_edicoes` conta, lista até 25 edições recentes ou retorna a edição
-mais antiga do recorte. `obter_edicao` consulta uma edição pelo ID. O módulo
+`listar_municipios` agrupa as edições pelo código IBGE e lista o nome e a UF.
+`consultar_edicoes` conta edições ou municípios distintos, lista até 25 edições
+recentes ou retorna a edição mais antiga do recorte. `obter_edicao` consulta uma
+edição pelo ID. O módulo
 valida os argumentos, monta os `SELECT` predefinidos e chama `run_sql` pelo MCP.
 O acesso ao catálogo nessa aba usa as credenciais MCP.
 
@@ -205,7 +212,7 @@ sequenceDiagram
         M->>N: Consultar querido_diario.edicoes
         N-->>M: Linhas do catálogo
         M-->>A: Resultado da consulta
-        A->>O: Contagem ou metadados e links
+        A->>O: Contagem, lista de municípios ou metadados e links
     end
     O-->>A: Resposta em português
     A-->>P: Exibir resposta na conversa

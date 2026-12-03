@@ -28,6 +28,92 @@ class AgenteEdicoesTest(unittest.IsolatedAsyncioTestCase):
     asserções conferem o SQL produzido ou a conversa exibida pelo Streamlit.
     """
 
+    async def test_lista_municipios_uma_vez_por_codigo_com_paginacao(self) -> None:
+        """Confere a deduplicação no SELECT e a entrega de nomes, UFs e páginas.
+
+        Returns:
+            None. Valida a consulta e a resposta da ferramenta com o Neon simulado.
+        """
+        servidor = AsyncMock()
+        linhas = [
+            {"municipio_id": f"{n:07d}", "municipio": f"Município {n:02d}", "uf": "GO"}
+            for n in range(51)
+        ]
+        linhas[-1]["uf"] = None
+        servidor.call_tool.side_effect = [
+            CallToolResult(content=[TextContent(type="text", text=json.dumps(pagina))])
+            for pagina in (linhas, linhas[-1:])
+        ]
+        ferramenta = next(
+            t
+            for t in agente_edicoes.montar_ferramentas_edicoes(
+                servidor, {"database_name": "acervo"}
+            )
+            if t.name == "listar_municipios"
+        )
+        for pagina, esperado in (
+            (1, {"municipios": linhas[:50], "pagina": 1, "proxima_pagina": 2}),
+            (2, {"municipios": linhas[-1:], "pagina": 2, "proxima_pagina": None}),
+        ):
+            argumentos = json.dumps({"pagina": pagina})
+            contexto = ToolContext(
+                context=None,
+                tool_name=ferramenta.name,
+                tool_call_id="local",
+                tool_arguments=argumentos,
+            )
+            self.assertEqual(await ferramenta.on_invoke_tool(contexto, argumentos), esperado)
+            nome, args = servidor.call_tool.await_args.args
+            self.assertEqual(nome, "run_sql")
+            self.assertEqual(args["max_rows"], 51)
+            self.assertIn("SELECT DISTINCT ON (municipio_id)", args["sql"])
+            self.assertIn("FROM querido_diario.edicoes", args["sql"])
+            self.assertIn("ORDER BY lower(municipio), uf NULLS LAST, municipio_id", args["sql"])
+            self.assertTrue(args["sql"].endswith(f"LIMIT 51 OFFSET {(pagina - 1) * 50}"))
+
+    async def test_conta_municipios_distintos_no_acervo_e_no_periodo(self) -> None:
+        """Confere a agregação por código IBGE e a aplicação do recorte de datas.
+
+        Returns:
+            None. Verifica o SELECT enviado ao MCP e o campo devolvido ao agente.
+        """
+        servidor = AsyncMock()
+        servidor.call_tool.side_effect = [
+            CallToolResult(content=[TextContent(type="text", text='[{"total_municipios": 9}]')]),
+            CallToolResult(content=[TextContent(type="text", text='[{"total_municipios": 0}]')]),
+        ]
+        ferramenta = next(
+            t
+            for t in agente_edicoes.montar_ferramentas_edicoes(
+                servidor, {"database_name": "acervo"}
+            )
+            if t.name == "consultar_edicoes"
+        )
+        sql = "SELECT count(DISTINCT municipio_id) AS total_municipios FROM querido_diario.edicoes"
+        for parametros, complemento, total in (
+            ({}, "", 9),
+            (
+                {"inicio": "2026-11-01", "fim": "2026-11-30"},
+                " WHERE publicada_em >= DATE '2026-11-01' AND publicada_em <= DATE '2026-11-30'",
+                0,
+            ),
+        ):
+            argumentos = json.dumps({"operacao": "contar_municipios", **parametros})
+            contexto = ToolContext(
+                context=None,
+                tool_name=ferramenta.name,
+                tool_call_id="local",
+                tool_arguments=argumentos,
+            )
+            self.assertEqual(
+                await ferramenta.on_invoke_tool(contexto, argumentos),
+                [{"total_municipios": total}],
+            )
+            servidor.call_tool.assert_awaited_with(
+                "run_sql", {"database_name": "acervo", "max_rows": 1, "sql": sql + complemento}
+            )
+        self.assertEqual(servidor.call_tool.await_count, 2)
+
     async def test_primeira_edicao_consulta_data_mais_antiga(self) -> None:
         """Confere a operação disponível ao modelo para buscar a primeira edição.
 

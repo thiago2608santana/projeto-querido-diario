@@ -35,6 +35,7 @@ from querido_diario.capitais import CAPITAIS
 from querido_diario.tipos import Registro
 
 COLUNAS_EDICAO = "id, municipio_id, municipio, uf, publicada_em, numero, extra, url_original"
+MUNICIPIOS_POR_PAGINA = 50
 ACENTOS = "'áàâãäéèêëíìîïóòôõöúùûüç'"
 SEM_ACENTOS = "'aaaaaeeeeiiiiooooouuuuc'"
 INSTRUCOES = (
@@ -42,7 +43,13 @@ INSTRUCOES = (
     "Use as ferramentas para confirmar os fatos e números. Considere as mensagens anteriores "
     "para entender referências como 'e em novembro?'. Use o código IBGE quando conhecido. "
     "Para outros nomes, consulte localizar_municipio. Peça a UF se houver municípios homônimos. "
-    "Para contagens sem período, use todo o histórico cadastrado do município. "
+    "Para quantidades de municípios diferentes, use a operação contar_municipios e leia "
+    "total_municipios. Use contar para quantidades de edições. Uma pergunta sobre todo o "
+    "acervo usa municipio_id nulo, mesmo que a conversa anterior seja sobre um município. "
+    "Para listar quais municípios existem no acervo, use listar_municipios. Apresente cada "
+    "nome com a UF do resultado e indique quando ela não estiver informada. Se houver "
+    "proxima_pagina, identifique a página exibida e informe como pedir a seguinte. "
+    "Sem período, use todo o histórico do recorte solicitado. "
     "Para perguntas sobre o primeiro diário ou a edição mais antiga, use consultar_edicoes "
     "com a operação primeira. Use somente o recorte solicitado e diga que é a edição mais "
     "antiga cadastrada no acervo. Para datas relativas, use a data de referência. "
@@ -233,7 +240,7 @@ def _erro_ferramenta(_contexto: RunContextWrapper[None], erro: Exception) -> str
     """
     if isinstance(erro, ErroAgenteEdicoes):
         raise erro
-    return "Parâmetros inválidos. Confira o código IBGE, as datas, o ID ou o limite solicitado."
+    return "Parâmetros inválidos. Confira o código IBGE, as datas, o ID, o limite ou a página."
 
 
 def montar_ferramentas_edicoes(
@@ -248,7 +255,7 @@ def montar_ferramentas_edicoes(
         destino: Argumentos de destino descobertos para essa sessão.
 
     Returns:
-        Ferramentas tipadas para resolver municípios, consultar recortes e ler uma edição.
+        Ferramentas tipadas para localizar e listar municípios, consultar recortes e ler uma edição.
     """
 
     @function_tool(failure_error_function=_erro_ferramenta)
@@ -283,32 +290,76 @@ def montar_ferramentas_edicoes(
         return await _ler_edicoes(servidor, destino, consulta, 10)
 
     @function_tool(failure_error_function=_erro_ferramenta)
+    async def listar_municipios(
+        inicio: str | None = None, fim: str | None = None, pagina: int = 1
+    ) -> dict[str, object]:
+        """Lista os municípios do acervo por nome e UF, uma vez por código IBGE.
+
+        Args:
+            inicio: Primeira data de publicação no recorte, em AAAA-MM-DD.
+            fim: Última data de publicação no recorte, em AAAA-MM-DD.
+            pagina: Número da página, começando em 1.
+
+        Returns:
+            Municípios em ordem alfabética, a página atual e o número da próxima, se houver.
+            Quando não há datas, a página considera todo o histórico do acervo.
+        """
+        if not 1 <= pagina <= (2**63 - 1) // MUNICIPIOS_POR_PAGINA:
+            raise ValueError("Informe um número de página válido.")
+        filtro = _filtros_edicoes(None, inicio, fim)
+        deslocamento = (pagina - 1) * MUNICIPIOS_POR_PAGINA
+        limite = MUNICIPIOS_POR_PAGINA + 1
+        consulta = (
+            "SELECT municipio_id, municipio, uf FROM ("
+            "SELECT DISTINCT ON (municipio_id) municipio_id, municipio, "
+            "NULLIF(btrim(uf), '') AS uf "
+            f"FROM querido_diario.edicoes{filtro} "
+            "ORDER BY municipio_id, municipio = municipio_id, "
+            "NULLIF(btrim(uf), '') IS NULL, publicada_em DESC, id ASC"
+            ") AS unicos ORDER BY lower(municipio), uf NULLS LAST, municipio_id "
+            f"LIMIT {limite} OFFSET {deslocamento}"
+        )
+        linhas = await _ler_edicoes(servidor, destino, consulta, limite)
+        return {
+            "municipios": linhas[:MUNICIPIOS_POR_PAGINA],
+            "pagina": pagina,
+            "proxima_pagina": pagina + 1 if len(linhas) > MUNICIPIOS_POR_PAGINA else None,
+        }
+
+    @function_tool(failure_error_function=_erro_ferramenta)
     async def consultar_edicoes(
-        operacao: Literal["contar", "listar", "primeira"],
+        operacao: Literal["contar", "contar_municipios", "listar", "primeira"],
         municipio_id: str | None = None,
         inicio: str | None = None,
         fim: str | None = None,
         limite: int = 5,
     ) -> list[Registro]:
-        """Conta edições, lista as mais recentes ou encontra a primeira do recorte.
+        """Consulta edições ou conta os municípios representados no recorte.
 
         O limite não reduz a contagem do recorte. Uma consulta sem período considera todo o
         histórico correspondente.
 
         Args:
-            operacao: Contar todo o recorte, listar as mais recentes ou buscar a primeira.
+            operacao: contar soma edições, contar_municipios conta códigos IBGE distintos,
+                listar busca as edições mais recentes e primeira busca a mais antiga.
             municipio_id: Código IBGE de sete dígitos ou nulo para todo o acervo.
             inicio: Limite inferior de publicação em AAAA-MM-DD ou nulo.
             fim: Limite superior de publicação em AAAA-MM-DD ou nulo.
             limite: Máximo de linhas apenas para a operação listar, entre 1 e 25.
 
         Returns:
-            Uma linha com o total ou registros do catálogo. A operação primeira
-            devolve até um registro, o de data de publicação mais antiga.
+            Uma linha com total para edições ou total_municipios para municípios distintos,
+            ou os registros do catálogo. A operação primeira devolve até um registro.
         """
         filtro = _filtros_edicoes(municipio_id, inicio, fim)
         if operacao == "contar":
             consulta = f"SELECT count(*) AS total FROM querido_diario.edicoes{filtro}"
+            return await _ler_edicoes(servidor, destino, consulta, 1)
+        if operacao == "contar_municipios":
+            consulta = (
+                "SELECT count(DISTINCT municipio_id) AS total_municipios "
+                f"FROM querido_diario.edicoes{filtro}"
+            )
             return await _ler_edicoes(servidor, destino, consulta, 1)
         if operacao == "primeira":
             consulta = (
@@ -341,7 +392,7 @@ def montar_ferramentas_edicoes(
         consulta = f"SELECT {COLUNAS_EDICAO} FROM querido_diario.edicoes WHERE id = '{edicao_id}'"
         return await _ler_edicoes(servidor, destino, consulta, 1)
 
-    return [localizar_municipio, consultar_edicoes, obter_edicao]
+    return [localizar_municipio, listar_municipios, consultar_edicoes, obter_edicao]
 
 
 async def responder_edicoes(mensagens: list[MensagemEdicoes], hoje: date) -> str:
