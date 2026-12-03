@@ -28,6 +28,7 @@ dev = [
     "mlxtend",
     "numpy",
     "pandas",
+    "pglast>=8,<9",
     "plotly",
     "scikit-learn",
     "scipy",

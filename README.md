@@ -392,6 +392,21 @@ Depois das duas rodadas, a última célula compara respostas, chamadas de
 ferramentas e tempo por pergunta. Os resultados das últimas rodadas ficam em
 `notebooks/resultados/comparacao_agentes_neon/`.
 
+## Experimentar text-to-SQL no notebook MCP
+
+No [notebook MCP](notebooks/exploracao_agente_neon_mcp.ipynb), defina
+`EXPERIMENTAR_TEXT_TO_SQL = True` e execute de cima para baixo. Rode
+`uv sync --locked` para instalar o parser PostgreSQL e configure
+`NEON_ROLE_NAME` com um papel dedicado de leitura. Confira que o papel só tem
+leitura de `querido_diario.edicoes` no acervo e configure seu
+`statement_timeout` no Postgres. A sessão MCP mantém o destino fixo e usa
+modo somente leitura.
+
+O agente usa uma única ferramenta para propor um `SELECT`. A última seção
+valida e exibe o SQL. Digite **APROVAR** no campo de entrada para executar
+essa consulta e ver suas linhas e a resposta. Uma recusa ou consulta inválida
+encerra a tentativa antes da conexão ao Neon.
+
 ## Estudar RAG adaptativo no notebook
 
 Abra [RAG agêntico para diários oficiais](notebooks/rag_agentico_diarios.ipynb)
