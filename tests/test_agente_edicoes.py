@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, patch
 from agents import Agent, MaxTurnsExceeded, ModelBehaviorError, RunConfig
 from agents.tool_context import ToolContext
 from mcp.types import CallToolResult, TextContent, Tool
+from psycopg import OperationalError
+from psycopg.errors import InsufficientPrivilege, ReadOnlySqlTransaction, UndefinedTable
 from streamlit.testing.v1 import AppTest
 
 from querido_diario import historico_agente
@@ -395,6 +397,45 @@ class ConversaEdicoesTest(unittest.TestCase):
             next(botao for botao in tela.button if botao.label == "Nova conversa").click().run()
             self.assertEqual(tela.session_state["conversa_edicoes"], [])
             conectar_banco.assert_not_called()
+
+    def test_aviso_do_historico_preserva_a_resposta_e_oculta_credenciais(self) -> None:
+        """Diferencia falhas de configuração e escrita sem exibir a exceção do banco."""
+        detalhe_privado = "dados privados da conexão"
+        casos = (
+            (None, "Configure a conexão de gravação"),
+            (UndefinedTable(detalhe_privado), "A tabela de histórico não existe"),
+            (InsufficientPrivilege(detalhe_privado), "não tem acesso ao histórico"),
+            (ReadOnlySqlTransaction(detalhe_privado), "em modo somente leitura"),
+            (OperationalError(detalhe_privado), "Verifique a URL, as credenciais e o acesso"),
+        )
+        for falha, trecho_aviso in casos:
+            with self.subTest(aviso=trecho_aviso):
+                ambiente = {"NEON_HISTORICO_DATABASE_URL": "teste"} if falha else {}
+                with (
+                    patch.dict("os.environ", ambiente, clear=True),
+                    patch("dotenv.load_dotenv"),
+                    patch("querido_diario.banco.conectar", side_effect=falha) as conectar,
+                    patch.object(
+                        agente_edicoes,
+                        "responder_edicoes",
+                        new=AsyncMock(return_value="Há 42 edições."),
+                    ),
+                ):
+                    tela = AppTest.from_file(str(ROOT / "app.py"))
+                    tela.session_state["operacao"] = "💬 Pergunte aos diários"
+                    tela.run()
+                    tela.text_area[0].set_value("Quantos diários existem para Goiânia?")
+                    botao = next(botao for botao in tela.button if botao.label == "Perguntar")
+                    with self.assertLogs(level="WARNING") as logs:
+                        botao.click().run()
+                    self.assertFalse(tela.exception)
+                    self.assertIn("Há 42 edições.", [item.value for item in tela.markdown])
+                    avisos = "\n".join(item.value for item in tela.warning)
+                    self.assertIn(trecho_aviso, avisos)
+                    self.assertNotIn(detalhe_privado, avisos)
+                    self.assertIn(trecho_aviso, "\n".join(logs.output))
+                    self.assertNotIn(detalhe_privado, "\n".join(logs.output))
+                    self.assertEqual(conectar.call_count, int(falha is not None))
 
     def test_explorar_aprova_ou_recusa_e_registra_o_mesmo_turno(self) -> None:
         """Confere a aprovação, a recusa e os estados da interação persistida."""

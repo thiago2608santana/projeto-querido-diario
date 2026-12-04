@@ -219,7 +219,16 @@ Para preparar a tabela em outro banco, execute
 um papel de administração. Para o escritor dedicado, conceda `USAGE` no
 esquema `observabilidade` e `SELECT`, `INSERT` e `UPDATE` na tabela de
 histórico. A escrita usa uma conexão do painel separada do MCP. Em caso de
-falha de gravação no desfecho, o painel exibe a resposta e um aviso.
+falha de gravação no desfecho, o painel mantém a resposta visível e exibe
+um aviso com o diagnóstico disponível. Os logs registram o ID e o estado
+da interação e o código do PostgreSQL, quando disponível.
+
+No Streamlit Community Cloud, adicione `NEON_HISTORICO_DATABASE_URL` em
+**Settings → Secrets**, no nível principal do TOML, antes de seções como
+`[connections]`. Use a URL PostgreSQL do papel de gravação na branch e no
+banco onde a migração do histórico foi aplicada. Se usar `DATABASE_URL`
+como alternativa, confira o destino e as permissões dessa conexão.
+[Configuração de segredos no Streamlit Community Cloud](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
 
 ```mermaid
 sequenceDiagram
