@@ -24,9 +24,11 @@
 
 ## Agente de perguntas
 
-- `app.py` mantém a conversa na sessão Streamlit. `tools/agente_edicoes.py` executa o agente de catálogo via OpenAI Agents SDK e o Neon MCP em modo somente leitura. O escopo da aba é `querido_diario.edicoes`, com metadados e links de origem. A busca de trechos fica no pipeline e no notebook de RAG.
-- Preserve as ferramentas tipadas e monte os `SELECT` no aplicativo a partir de argumentos validados. Fixe o destino pela configuração do ambiente e preserve a distinção entre falha de consulta e resultado vazio. Exiba diagnósticos sem credenciais.
-- Ao alterar esse fluxo, mantenha a configuração e o diagrama de sequência no README alinhados ao código. Valide a seleção de contexto, as consultas e os erros com clientes simulados.
+- `app.py` mantém a conversa e a proposta pendente na sessão Streamlit. `tools/agente_edicoes.py` executa a conversa via OpenAI Agents SDK. As consultas usam o Neon MCP em modo somente leitura, com destino fixado pela configuração e escopo em `querido_diario.edicoes`. A busca de trechos fica no pipeline e no notebook de RAG.
+- Em **Perguntar**, preserve as ferramentas tipadas e monte os `SELECT` predefinidos com argumentos validados. Em **Explorar com SQL**, exija `NEON_ROLE_NAME`, reutilize o validador de `tools/text_to_sql_neon.py` e mostre o SQL validado antes de abrir a sessão MCP. Vincule a aprovação à proposta exibida e consuma-a uma vez. Cancelar ou iniciar uma nova conversa encerra a proposta pendente sem consultá-la.
+- Use `OPENAI_MODEL_NAME` para os dois caminhos do Streamlit e preserve o modelo da interação entre proposta e resposta. Diferencie falha de consulta de resultado vazio e exiba diagnósticos sem credenciais.
+- `querido_diario/historico_agente.py` grava a interação em `observabilidade.interacoes_agente` por uma conexão PostgreSQL direta do painel. Prefira `NEON_HISTORICO_DATABASE_URL` para o papel de gravação e preserve o uso de `DATABASE_URL` quando a variável dedicada estiver ausente. Mantenha a migração em `querido_diario/schema_historico_agente.sql` e vincule o desfecho ao ID da proposta pendente. Uma falha de gravação deve manter a resposta disponível no painel.
+- Ao alterar esse fluxo, atualize a configuração e o diagrama de sequência do README. Com serviços simulados, valide contexto, seleção do modelo, aprovação, recusa, SQL enviado ao MCP, histórico e tratamento de erros.
 
 ## Notebooks de estudo
 

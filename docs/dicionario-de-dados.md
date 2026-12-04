@@ -136,3 +136,20 @@ Uma execução pode gerar vários eventos para a mesma edição. Use `etapa = 'e
 | `metadados` | jsonb | Não | Registro bruto da referência alternativa que estabeleceu a associação, inclusive os links originais. |
 
 Na coleta, o caminho S3 de migração reconhecido é convertido para a URL HTTPS pública antes de calcular o ID principal e bloquear a edição. As chaves dos trechos da edição principal são preservadas.
+
+## `observabilidade.interacoes_agente`
+
+Uma linha por pergunta enviada na conversa do Streamlit. O painel atualiza
+a linha de uma proposta pendente após aprovação, recusa ou falha.
+
+| Coluna | Tipo | Aceita NULL? | Descrição |
+| --- | --- | --- | --- |
+| `id` | `uuid` | Não | Identificador da interação, gerado pelo painel. |
+| `criada_em` | `timestamptz` | Não | Instante de envio da pergunta. |
+| `modo` | `text` | Não | `predefinido` ou `text_to_sql`. |
+| `pergunta` | `text` | Não | Texto enviado pelo usuário naquele turno. |
+| `modelo` | `text` | Não | Identificador do modelo usado na interação. |
+| `sql_proposto` | `text` | Sim | SQL produzido pelo modelo no modo exploratório, antes da validação. |
+| `sql_executados` | `jsonb` | Não | Lista ordenada dos SELECTs encaminhados ao MCP. |
+| `resposta` | `text` | Sim | Resposta ou diagnóstico exibido no painel, quando disponível. |
+| `status` | `text` | Não | `pendente`, `respondida`, `recusada` ou `falhou`. |

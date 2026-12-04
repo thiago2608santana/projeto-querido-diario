@@ -6,7 +6,8 @@ asserções conferem o SQL produzido ou a conversa exibida pelo Streamlit.
 
 import json
 import unittest
-from datetime import date
+from copy import deepcopy
+from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -16,7 +17,9 @@ from agents.tool_context import ToolContext
 from mcp.types import CallToolResult, TextContent, Tool
 from streamlit.testing.v1 import AppTest
 
+from querido_diario import historico_agente
 from tools import agente_edicoes
+from tools.text_to_sql_neon import ResultadoTextToSQL
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +30,76 @@ class AgenteEdicoesTest(unittest.IsolatedAsyncioTestCase):
     As perguntas, as ferramentas MCP e as respostas do modelo são controladas no teste. As
     asserções conferem o SQL produzido ou a conversa exibida pelo Streamlit.
     """
+
+    async def test_exploracao_envia_apenas_o_sql_validado_apos_aprovacao(self) -> None:
+        """Exercita a geração, a validação e a consulta com os clientes simulados."""
+        bruto = "SELECT count(*) AS total FROM querido_diario.edicoes WHERE municipio_id = 5208707"
+        tool = Tool(
+            name="run_sql",
+            input_schema={"properties": dict.fromkeys(("sql", "max_rows", "database_name"), {})},
+        )
+        linhas = CallToolResult(content=[TextContent(type="text", text='[{"total": 3}]')])
+        mensagens: list[agente_edicoes.MensagemEdicoes] = [
+            {"role": "user", "content": "Quantas edições tem Goiânia?"}
+        ]
+        propostas: list[str] = []
+        consultas: list[str] = []
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "NEON_API_KEY": "local",
+                    "NEON_PROJECT_ID": "local",
+                    "NEON_DATABASE_NAME": "acervo",
+                    "NEON_ROLE_NAME": "leitor_edicoes",
+                    "OPENAI_API_KEY": "local",
+                },
+                clear=True,
+            ),
+            patch.object(
+                agente_edicoes.MCPServerStreamableHttp, "connect", new=AsyncMock()
+            ) as conectar,
+            patch.object(agente_edicoes.MCPServerStreamableHttp, "cleanup", new=AsyncMock()),
+            patch.object(
+                agente_edicoes.MCPServerStreamableHttp,
+                "list_tools",
+                new=AsyncMock(return_value=[tool]),
+            ),
+            patch.object(
+                agente_edicoes.MCPServerStreamableHttp,
+                "call_tool",
+                new=AsyncMock(return_value=linhas),
+            ) as consultar,
+            patch.object(
+                agente_edicoes,
+                "_executar_modelo_sql",
+                new=AsyncMock(side_effect=[agente_edicoes.PropostaSQL(sql=bruto), "Há 3 edições."]),
+            ),
+        ):
+            sql = await agente_edicoes.propor_sql_edicoes(
+                mensagens, date(2026, 12, 3), "modelo-teste", propostas.append
+            )
+            self.assertEqual(propostas, [bruto])
+            self.assertIn("'5208707'", sql)
+            conectar.assert_not_awaited()
+            with self.assertRaises(agente_edicoes.ErroAgenteEdicoes):
+                await agente_edicoes.responder_sql_aprovado(
+                    mensagens, "modelo-teste", bruto, consultas.append
+                )
+            consultar.assert_not_awaited()
+            resultado = await agente_edicoes.responder_sql_aprovado(
+                mensagens, "modelo-teste", sql, consultas.append
+            )
+            servidor, _ = agente_edicoes._servidor_neon("leitor_edicoes")
+            self.assertIn("readonly=true", servidor.params["url"])
+            self.assertIn("roleName=leitor_edicoes", servidor.params["url"])
+            conectar.assert_awaited_once()
+            consultar.assert_awaited_once_with(
+                "run_sql", {"database_name": "acervo", "sql": sql, "max_rows": 51}
+            )
+        self.assertEqual(consultas, [sql])
+        self.assertEqual(resultado.linhas, [{"total": 3}])
+        self.assertEqual(resultado.resposta, "Há 3 edições.")
 
     async def test_lista_municipios_uma_vez_por_codigo_com_paginacao(self) -> None:
         """Confere a deduplicação no SELECT e a entrega de nomes, UFs e páginas.
@@ -296,6 +369,7 @@ class ConversaEdicoesTest(unittest.TestCase):
         with (
             patch.object(agente_edicoes, "responder_edicoes", new=resposta),
             patch("dotenv.load_dotenv"),
+            patch.object(historico_agente, "salvar_interacao") as salvar,
             patch("querido_diario.banco.conectar") as conectar_banco,
         ):
             tela = AppTest.from_file(str(ROOT / "app.py"))
@@ -315,6 +389,94 @@ class ConversaEdicoesTest(unittest.TestCase):
                 ],
             )
             self.assertIn("Em novembro, há 3.", [item.value for item in tela.markdown])
+            self.assertEqual(salvar.call_count, 2)
+            self.assertEqual(salvar.call_args.args[0].modo, "predefinido")
+            self.assertEqual(salvar.call_args.args[0].resposta, "Em novembro, há 3.")
             next(botao for botao in tela.button if botao.label == "Nova conversa").click().run()
             self.assertEqual(tela.session_state["conversa_edicoes"], [])
             conectar_banco.assert_not_called()
+
+    def test_explorar_aprova_ou_recusa_e_registra_o_mesmo_turno(self) -> None:
+        """Confere a aprovação, a recusa e os estados da interação persistida."""
+        sql = "SELECT uf FROM ONLY querido_diario.edicoes LIMIT 51"
+        salvas: list[historico_agente.InteracaoAgente] = []
+        propostas = AsyncMock(return_value=sql)
+        execucoes = AsyncMock(return_value=ResultadoTextToSQL(sql, [{"uf": "GO"}], False, "Goiás."))
+        with (
+            patch.object(agente_edicoes, "propor_sql_edicoes", new=propostas),
+            patch.object(agente_edicoes, "responder_sql_aprovado", new=execucoes),
+            patch("dotenv.load_dotenv"),
+            patch.object(
+                historico_agente,
+                "salvar_interacao",
+                side_effect=lambda interacao: salvas.append(deepcopy(interacao)),
+            ),
+        ):
+            tela = AppTest.from_file(str(ROOT / "app.py"))
+            tela.session_state["operacao"] = "💬 Pergunte aos diários"
+            tela.run()
+            for decisao, estado in (
+                ("Executar consulta", "respondida"),
+                ("Cancelar consulta", "recusada"),
+            ):
+                tela.text_area[0].set_value("Quais UFs aparecem?")
+                next(b for b in tela.button if b.label == "Explorar com SQL").click().run()
+                self.assertFalse(tela.exception)
+                self.assertEqual(salvas[-1].status, "pendente")
+                id_pendente = salvas[-1].id
+                self.assertEqual(execucoes.await_count, int(estado == "recusada"))
+                next(b for b in tela.button if b.label == decisao).click().run()
+                self.assertFalse(tela.exception)
+                self.assertEqual(salvas[-1].id, id_pendente)
+                self.assertEqual(salvas[-1].status, estado)
+                self.assertTrue(salvas[-1].modelo)
+                self.assertIsNotNone(salvas[-1].criada_em.tzinfo)
+            execucoes.assert_awaited_once()
+            self.assertEqual(execucoes.await_args.args[2], sql)
+
+
+class HistoricoAgenteTest(unittest.TestCase):
+    """Confere os dados enviados pela conexão de gravação do painel."""
+
+    def test_grava_interacao_com_modelo_data_e_sql_por_conexao_propria(self) -> None:
+        """Verifica o destino de escrita e os parâmetros da interação registrada."""
+        instante = datetime(2026, 12, 3, tzinfo=timezone.utc)
+        interacao = historico_agente.InteracaoAgente(
+            "Quantas edições?",
+            "modelo-teste",
+            instante,
+            "text_to_sql",
+            sql_proposto="SELECT count(*) FROM querido_diario.edicoes",
+            sql_executados=["SELECT pg_catalog.count(*) FROM ONLY querido_diario.edicoes LIMIT 51"],
+            resposta="Há 3 edições.",
+            status="respondida",
+        )
+        with (
+            patch.dict(
+                "os.environ",
+                {
+                    "NEON_HISTORICO_DATABASE_URL": "escritor-local",
+                    "DATABASE_URL": "catalogo-local",
+                },
+                clear=True,
+            ),
+            patch.object(historico_agente.banco, "conectar") as conectar,
+        ):
+            historico_agente.salvar_interacao(interacao)
+        conectar.assert_called_once_with("escritor-local")
+        consulta, parametros = conectar.return_value.__enter__.return_value.execute.call_args.args
+        self.assertIn("INSERT INTO observabilidade.interacoes_agente", consulta)
+        self.assertIn("ON CONFLICT (id) DO UPDATE", consulta)
+        self.assertEqual(
+            parametros[:6],
+            (
+                interacao.id,
+                instante,
+                "text_to_sql",
+                "Quantas edições?",
+                "modelo-teste",
+                interacao.sql_proposto,
+            ),
+        )
+        self.assertEqual(parametros[6].obj, interacao.sql_executados)
+        self.assertEqual(parametros[7:], ("Há 3 edições.", "respondida"))
