@@ -543,10 +543,27 @@ def conversa_edicoes() -> None:
             "Sua pergunta",
             placeholder="Quantos diários existem para Goiânia?",
             max_chars=1500,
-            help="Use Explorar com SQL para perguntas que combinam filtros e agrupamentos.",
         )
-        enviar = st.form_submit_button("Perguntar", type="primary")
-        explorar = st.form_submit_button("Explorar com SQL")
+        direta, exploratoria = st.columns(2)
+        with direta:
+            enviar = st.form_submit_button("Perguntar", type="primary", width="stretch")
+            st.markdown(
+                "Use para contar ou listar edições e municípios. "
+                "A resposta aparece direto na conversa.\n\n"
+                "**Exemplo:** Quantos municípios existem no acervo?"
+            )
+        with exploratoria:
+            explorar = st.form_submit_button("Explorar com SQL", width="stretch")
+            st.markdown(
+                "Use para comparar períodos ou agrupar resultados. "
+                "Você revisa e aprova o SQL antes da execução.\n\n"
+                "**Exemplo:** Em quais meses de 2026 Goiânia teve mais edições?",
+                help=(
+                    "Text-to-SQL transforma sua pergunta em uma consulta SQL para buscar "
+                    "dados no catálogo de edições. O agente prepara a consulta, você "
+                    "revisa e aprova, e o painel usa os resultados para responder."
+                ),
+            )
     if not (enviar or explorar):
         return
     pergunta = entrada.strip()

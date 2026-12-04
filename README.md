@@ -6,7 +6,8 @@ citações. O **Neon** guarda metadados e trechos pesquisáveis. Os arquivos fic
 no **acervo local**. Quando configurado, o **Neon Object Storage** também
 recebe uma cópia dos PDFs. O **Pinecone** guarda vetores associados aos trechos.
 No painel Streamlit, a aba **Pergunte aos diários** responde perguntas sobre
-o catálogo de edições no Neon.
+o catálogo de edições no Neon com ferramentas predefinidas e text-to-SQL
+com revisão humana.
 
 ## Arquitetura
 
@@ -123,7 +124,8 @@ a aba localmente com `QD_HABILITAR_OPERACOES=false` no `.env`.
   e depois em **Baixar PDF**. O servidor lê o objeto do bucket configurado no
   `.env`, verifica o SHA-256 e entrega o arquivo ao navegador. A listagem exige
   acesso de leitura ao Postgres, e o download exige leitura no Object Storage.
-- **Pergunte aos diários** conta, lista e localiza edições no catálogo do Neon.
+- **Pergunte aos diários** conta, lista e localiza edições. Use **Explorar com SQL**
+  para combinar filtros e agregações em uma consulta revisada antes da execução.
   Veja a [configuração e o fluxo da conversa](#pergunte-aos-diários).
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
@@ -167,50 +169,57 @@ e a indexação continuam disponíveis na CLI.
 ## Pergunte aos diários
 
 Use a aba para perguntas sobre as edições cadastradas em `querido_diario.edicoes`.
-Por exemplo, pergunte “Quantos diários existem para Goiânia?” e depois “E em
-novembro de 2026?”. As datas são inclusivas. Uma contagem sem período cobre todo
-o histórico do recorte solicitado. Para saber quantos municípios estão
-representados no acervo, pergunte “Quantos municípios diferentes existem no
-acervo?”. Cada código IBGE com pelo menos uma edição cadastrada conta uma vez.
-Para ver os nomes e as UFs, pergunte “Quais municípios existem no acervo?”.
-A lista vem em ordem alfabética, com até 50 municípios por página.
-Ao mencionar uma edição, o agente é
-instruído a citar o link original. Para pesquisar o conteúdo publicado, use
+
+| Botão | Quando usar | Exemplo |
+| --- | --- | --- |
+| **Perguntar** | Contar, listar ou localizar edições e municípios com operações predefinidas | “Quantos municípios diferentes existem no acervo?” |
+| **Explorar com SQL** | Combinar filtros, agrupamentos e agregações em uma consulta nova | “Em quais meses de 2026 Goiânia teve mais edições?” |
+
+As datas são inclusivas nas ferramentas predefinidas. Uma contagem sem período
+cobre todo o histórico do recorte solicitado. A contagem de municípios usa
+códigos IBGE distintos. A listagem de municípios mostra nome e UF em ordem
+alfabética, com até 50 por página. Ao citar uma edição, o agente é instruído
+a incluir o link original. Para pesquisar o conteúdo publicado, use
 [`buscar`](#indexar-e-buscar) ou o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
 
-Configure `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` e
-`OPENAI_API_KEY` no `.env`. Para usar
-uma branch específica, informe o ID `br-…` em `NEON_BRANCH_ID`. Use
-`NEON_ROLE_NAME` para selecionar um papel do Postgres e `OPENAI_MODEL_NAME` para
-trocar o modelo de conversa, cujo padrão é `gpt-6-luna`. A integração usa o
-Neon MCP oficial com projeto fixo e modo somente leitura.
-[Documentação do Neon MCP](https://neon.com/docs/ai/neon-mcp-server).
+### Configuração do agente
 
-`tools/agente_edicoes.py` fornece quatro ferramentas tipadas ao modelo via OpenAI
-Agents SDK. `localizar_municipio` resolve o código IBGE por nome e UF.
-`listar_municipios` agrupa as edições pelo código IBGE e lista o nome e a UF.
-`consultar_edicoes` conta edições ou municípios distintos, lista até 25 edições
-recentes ou retorna a edição mais antiga do recorte. `obter_edicao` consulta uma
-edição pelo ID. O módulo
-valida os argumentos, monta os `SELECT` predefinidos e chama `run_sql` pelo MCP.
-O acesso ao catálogo nessa aba usa as credenciais MCP.
+| Variável | Uso |
+| --- | --- |
+| `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` | Credencial e destino da leitura via MCP nos dois caminhos. |
+| `NEON_BRANCH_ID` | Opcional. ID `br-…` para selecionar uma branch específica. |
+| `NEON_ROLE_NAME` | Papel PostgreSQL usado na sessão MCP. Obrigatório em **Explorar com SQL**. |
+| `OPENAI_API_KEY` | Credencial da OpenAI para interpretar perguntas, propor SQL e formular respostas. |
+| `OPENAI_MODEL_NAME` | Modelo dos dois caminhos do Streamlit. O padrão é `gpt-6-luna`. |
+| `NEON_HISTORICO_DATABASE_URL` | Conexão PostgreSQL direta para gravar o histórico. Se estiver ausente, o painel usa `DATABASE_URL`. |
 
-**Perguntar** usa as ferramentas predefinidas. **Explorar com SQL** permite
-combinar filtros e agregações em um `SELECT` sobre `querido_diario.edicoes`.
-Configure `NEON_ROLE_NAME` com um papel dedicado de leitura nessa tabela e
-defina seu `statement_timeout` no Postgres. O painel valida e mostra o SQL
-antes de abrir a sessão MCP. Clique em **Executar consulta** para aprovar
-apenas a proposta exibida. **Cancelar consulta** encerra a interação.
+Para **Explorar com SQL**, configure um papel dedicado com `USAGE` no esquema,
+`SELECT` em `querido_diario.edicoes` e um `statement_timeout`. O aplicativo
+fixa o destino pela configuração do ambiente e solicita modo somente leitura
+em toda sessão MCP. [Documentação do Neon MCP](https://neon.com/docs/ai/neon-mcp-server)
 
-O painel persiste a pergunta, o modelo, a data, o SQL proposto, as consultas
-encaminhadas ao MCP, a resposta e o estado em
-`observabilidade.interacoes_agente`. Para instalar a tabela em outro banco,
-execute [schema_historico_agente.sql](querido_diario/schema_historico_agente.sql)
-com um papel de administração. Para a gravação, prefira
-`NEON_HISTORICO_DATABASE_URL` com um papel que tenha `SELECT`, `INSERT` e
-`UPDATE` apenas nessa tabela e `USAGE` no esquema. Quando a variável estiver ausente, o painel usa
-`DATABASE_URL`. A gravação usa uma conexão PostgreSQL direta do painel. O
-MCP do agente permanece em modo somente leitura.
+### Revisão do SQL e histórico
+
+Ao escolher **Explorar com SQL**, o modelo propõe a consulta sem acesso ao MCP.
+[O validador compartilhado](tools/text_to_sql_neon.py) aceita um único
+`SELECT` com colunas explícitas de `querido_diario.edicoes`. O painel exibe
+o SQL validado e aguarda sua decisão. **Executar consulta** envia aquele SQL
+uma única vez. O painel mostra até 50 linhas e a resposta em português.
+**Cancelar consulta** registra a recusa.
+
+O painel grava uma linha por pergunta em `observabilidade.interacoes_agente`.
+Registra pergunta, modo, modelo, data, SQL proposto, SQLs enviados ao MCP,
+resposta e estado. No modo exploratório, a linha fica pendente até aprovação,
+cancelamento ou falha. **Nova conversa** limpa a sessão, registra a recusa
+da proposta em aberto e preserva as interações já gravadas.
+[Dicionário de dados](docs/dicionario-de-dados.md#observabilidadeinteracoes_agente)
+
+Para preparar a tabela em outro banco, execute
+[schema_historico_agente.sql](querido_diario/schema_historico_agente.sql) com
+um papel de administração. Para o escritor dedicado, conceda `USAGE` no
+esquema `observabilidade` e `SELECT`, `INSERT` e `UPDATE` na tabela de
+histórico. A escrita usa uma conexão do painel separada do MCP. Em caso de
+falha de gravação no desfecho, o painel exibe a resposta e um aviso.
 
 ```mermaid
 sequenceDiagram
@@ -226,7 +235,7 @@ sequenceDiagram
         O-->>A: SQL proposto
         A-->>P: Mostrar SQL validado
         P->>H: Registrar proposta pendente por PostgreSQL
-        opt Usuário aprova
+        alt Usuário aprova
             P->>A: Aprovar o SQL exibido
             A->>M: Abrir sessão e enviar o SELECT aprovado
             M->>N: Ler querido_diario.edicoes
@@ -234,6 +243,8 @@ sequenceDiagram
             M-->>A: Resultado da consulta
             A->>O: Interpretar as linhas obtidas
             O-->>A: Resposta em português
+        else Usuário cancela
+            P->>P: Registrar recusa na conversa
         end
     else Perguntar
         A->>M: Abrir sessão e descobrir run_sql
@@ -255,7 +266,7 @@ sequenceDiagram
 O painel envia a pergunta e os pares bem-sucedidos entre as últimas seis
 interações da sessão. A OpenAI recebe esse contexto e os resultados das
 ferramentas. O aplicativo desativa o rastreamento do Agents SDK e solicita
-`store=False` na API Responses. **Nova conversa** limpa o histórico da sessão.
+`store=False` na API Responses.
 Cada pergunta no modo predefinido e cada proposta aprovada abrem e fecham
 a própria sessão MCP. O modo predefinido tem limite de seis turnos por
 pergunta. A proposta e a síntese exploratórias têm limite de dois turnos em
