@@ -7,6 +7,7 @@ conversa com o agente usam os clientes indicados em cada aba.
 
 import asyncio
 import json
+import logging
 import os
 import re
 import subprocess
@@ -431,14 +432,48 @@ type ConsultaPendente = tuple[
     historico_agente.InteracaoAgente, list[agente_edicoes.MensagemEdicoes], str
 ]
 CHAVE_CONSULTA_PENDENTE = "edicoes_consulta_pendente"
+DIAGNOSTICOS_HISTORICO = {
+    "25006": "A conexão PostgreSQL está em modo somente leitura.",
+    "28P01": "O PostgreSQL rejeitou as credenciais da conexão de gravação.",
+    "28000": "O PostgreSQL rejeitou a autenticação da conexão de gravação.",
+    "3D000": "O banco indicado na conexão de gravação não foi encontrado.",
+    "3F000": "O esquema de histórico não existe no banco selecionado.",
+    "42501": "O usuário PostgreSQL da conexão de gravação não tem acesso ao histórico.",
+    "42P01": "A tabela de histórico não existe no banco selecionado.",
+    "42703": "A tabela de histórico tem uma estrutura diferente da esperada pelo painel.",
+}
 
 
 def _salvar_interacao(interacao: historico_agente.InteracaoAgente) -> None:
-    """Persiste o histórico e informa falhas de gravação sem expor dados de conexão."""
+    """Persiste o histórico e informa falhas de gravação sem expor dados de conexão.
+
+    Args:
+        interacao: Estado atual da pergunta, mantido na sessão mesmo se a gravação falhar.
+    """
     try:
         historico_agente.salvar_interacao(interacao)
-    except (ValueError, psycopg.Error):
-        st.warning("O histórico desta interação não pôde ser gravado no Neon.")
+    except ValueError:
+        codigo = "configuração ausente"
+        detalhe = "Configure a conexão de gravação em NEON_HISTORICO_DATABASE_URL ou DATABASE_URL."
+    except psycopg.Error as erro:
+        codigo = erro.sqlstate or "sem SQLSTATE"
+        if erro.sqlstate:
+            detalhe = DIAGNOSTICOS_HISTORICO.get(
+                codigo, f"O PostgreSQL retornou o código {codigo}."
+            )
+        else:
+            detalhe = "Verifique a URL, as credenciais e o acesso à conexão PostgreSQL de gravação."
+    else:
+        return
+
+    logging.getLogger(__name__).warning(
+        "Falha no histórico do agente (id=%s, estado=%s, diagnóstico=%s). %s",
+        interacao.id,
+        interacao.status,
+        codigo,
+        detalhe,
+    )
+    st.warning(f"O histórico desta interação não pôde ser gravado no Neon. {detalhe}")
 
 
 def _exibir_resposta(resposta: str, estado: EstadoTurno | bool) -> None:
