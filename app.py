@@ -15,6 +15,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -22,7 +23,7 @@ import streamlit as st
 from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 
-from querido_diario import banco
+from querido_diario import banco, historico_agente
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
 from querido_diario.storage import StoragePDF, copia_confirmada
 from querido_diario.tipos import Registro
@@ -424,43 +425,129 @@ def catalogo() -> None:
         )
 
 
-def conversa_edicoes() -> None:
-    """Renderiza a conversa com o agente do catálogo na sessão atual.
+type EstadoTurno = Literal["respondida", "recusada", "falhou"]
+type TurnoEdicoes = tuple[str, str, EstadoTurno | bool]
+type ConsultaPendente = tuple[
+    historico_agente.InteracaoAgente, list[agente_edicoes.MensagemEdicoes], str
+]
+CHAVE_CONSULTA_PENDENTE = "edicoes_consulta_pendente"
 
-    Ao enviar uma pergunta, passa contexto recente ao agente e mostra falhas como mensagens da
-    conversa.
+
+def _salvar_interacao(interacao: historico_agente.InteracaoAgente) -> None:
+    """Persiste o histórico e informa falhas de gravação sem expor dados de conexão."""
+    try:
+        historico_agente.salvar_interacao(interacao)
+    except (ValueError, psycopg.Error):
+        st.warning("O histórico desta interação não pôde ser gravado no Neon.")
+
+
+def _exibir_resposta(resposta: str, estado: EstadoTurno | bool) -> None:
+    """Apresenta a resposta, a recusa ou o erro na mensagem do assistente."""
+    with st.chat_message("assistant"):
+        if estado == "falhou" or estado is True:
+            st.error(resposta)
+        elif estado == "recusada":
+            st.info(resposta)
+        else:
+            st.markdown(resposta)
+
+
+def _concluir_interacao(
+    interacao: historico_agente.InteracaoAgente,
+    conversas: list[TurnoEdicoes],
+    resposta: str,
+    estado: EstadoTurno,
+) -> None:
+    """Registra o desfecho e atualiza a conversa para exibição nos próximos ciclos."""
+    interacao.resposta = resposta
+    interacao.status = estado
+    conversas.append((interacao.pergunta, resposta, estado))
+    _salvar_interacao(interacao)
+
+
+def _revisar_consulta(pendente: ConsultaPendente, conversas: list[TurnoEdicoes]) -> bool:
+    """Aguarda a decisão e executa uma vez a consulta aprovada na sessão.
 
     Returns:
-        None. Renderiza mensagens e registra novos turnos na sessão.
+        True quando já houve uma decisão. False quando a revisão segue pendente.
     """
+    interacao, mensagens, sql = pendente
+    revisao = st.empty()
+    with st.chat_message("user"):
+        st.text(interacao.pergunta)
+    with revisao.container():
+        st.markdown("**Revise a consulta**")
+        st.code(sql, language="sql")
+        executar = st.button("Executar consulta", type="primary", key="edicoes_aprovar_sql")
+        cancelar = st.button("Cancelar consulta", key="edicoes_recusar_sql")
+    if not (executar or cancelar):
+        return False
+
+    st.session_state.pop(CHAVE_CONSULTA_PENDENTE, None)
+    revisao.empty()
+    estado: EstadoTurno
+    if cancelar:
+        resposta, estado = "Consulta cancelada.", "recusada"
+    else:
+        try:
+            with st.spinner("Consultando as edições…"):
+                resultado = asyncio.run(
+                    agente_edicoes.responder_sql_aprovado(
+                        mensagens, interacao.modelo, sql, interacao.sql_executados.append
+                    )
+                )
+        except agente_edicoes.ErroAgenteEdicoes as erro:
+            resposta, estado = str(erro), "falhou"
+        else:
+            resposta, estado = resultado.resposta, "respondida"
+            with st.expander("Resultado da consulta"):
+                if resultado.linhas:
+                    st.dataframe(resultado.linhas, hide_index=True)
+                else:
+                    st.info("Nenhuma linha no recorte.")
+                if resultado.truncado:
+                    st.caption("Exibindo as primeiras 50 linhas.")
+    _exibir_resposta(resposta, estado)
+    _concluir_interacao(interacao, conversas, resposta, estado)
+    return True
+
+
+def conversa_edicoes() -> None:
+    """Renderiza as perguntas, o histórico da sessão e a revisão de SQL exploratório."""
     st.caption(
-        "O agente consulta datas, municípios e links das edições cadastradas. "
-        "Para ler os atos publicados, abra o documento original no catálogo."
+        "Consulte datas, municípios e links do catálogo. Perguntas e respostas são "
+        "registradas para avaliação do agente."
     )
-    conversas: list[tuple[str, str, bool]] = st.session_state.setdefault("conversa_edicoes", [])
-    if conversas and st.button("Nova conversa", key="edicoes_nova_conversa"):
+    conversas: list[TurnoEdicoes] = st.session_state.setdefault("conversa_edicoes", [])
+    pendente: ConsultaPendente | None = st.session_state.get(CHAVE_CONSULTA_PENDENTE)
+    if (conversas or pendente is not None) and st.button(
+        "Nova conversa", key="edicoes_nova_conversa"
+    ):
+        if pendente is not None:
+            st.session_state.pop(CHAVE_CONSULTA_PENDENTE, None)
+            _concluir_interacao(pendente[0], conversas, "Consulta cancelada.", "recusada")
         conversas.clear()
+        pendente = None
 
     historico = st.container()
     with historico:
-        for pergunta, resposta, falhou in conversas:
+        for pergunta, resposta, estado in conversas:
             with st.chat_message("user"):
                 st.text(pergunta)
-            with st.chat_message("assistant"):
-                if falhou:
-                    st.error(resposta)
-                else:
-                    st.markdown(resposta)
+            _exibir_resposta(resposta, estado)
+        if pendente is not None and not _revisar_consulta(pendente, conversas):
+            return
 
     with st.form("edicoes_pergunta", clear_on_submit=True, enter_to_submit=False):
         entrada = st.text_area(
             "Sua pergunta",
             placeholder="Quantos diários existem para Goiânia?",
             max_chars=1500,
-            help="Experimente informar o município e um período para delimitar a consulta.",
+            help="Use Explorar com SQL para perguntas que combinam filtros e agrupamentos.",
         )
         enviar = st.form_submit_button("Perguntar", type="primary")
-    if not enviar:
+        explorar = st.form_submit_button("Explorar com SQL")
+    if not (enviar or explorar):
         return
     pergunta = entrada.strip()
     if not pergunta:
@@ -468,8 +555,8 @@ def conversa_edicoes() -> None:
         return
 
     mensagens: list[agente_edicoes.MensagemEdicoes] = []
-    for anterior, resposta_anterior, falha_anterior in conversas[-6:]:
-        if not falha_anterior:
+    for anterior, resposta_anterior, estado in conversas[-6:]:
+        if estado == "respondida" or estado is False:
             mensagens.extend(
                 [
                     {"role": "user", "content": anterior},
@@ -477,22 +564,45 @@ def conversa_edicoes() -> None:
                 ]
             )
     mensagens.append({"role": "user", "content": pergunta})
-    load_dotenv(ROOT / ".env", override=False)
+    interacao = historico_agente.InteracaoAgente(
+        pergunta,
+        agente_edicoes.nome_modelo_edicoes(),
+        datetime.now(DATE_ZONE),
+        "text_to_sql" if explorar else "predefinido",
+    )
     with historico:
         with st.chat_message("user"):
             st.text(pergunta)
-        with st.chat_message("assistant"):
-            try:
-                with st.spinner("Consultando as edições…"):
-                    resposta = asyncio.run(
-                        agente_edicoes.responder_edicoes(mensagens, datetime.now(DATE_ZONE).date())
+        estado_final: EstadoTurno
+        try:
+            if explorar:
+                with st.spinner("Preparando SQL para revisão…"):
+                    sql = asyncio.run(
+                        agente_edicoes.propor_sql_edicoes(
+                            mensagens,
+                            interacao.criada_em.date(),
+                            interacao.modelo,
+                            interacao.registrar_proposta,
+                        )
                     )
-            except agente_edicoes.ErroAgenteEdicoes as erro:
-                st.error(str(erro))
-                conversas.append((pergunta, str(erro), True))
-            else:
-                st.markdown(resposta)
-                conversas.append((pergunta, resposta, False))
+                st.session_state[CHAVE_CONSULTA_PENDENTE] = (interacao, mensagens, sql)
+                _salvar_interacao(interacao)
+                st.rerun()
+            with st.spinner("Consultando as edições…"):
+                resposta = asyncio.run(
+                    agente_edicoes.responder_edicoes(
+                        mensagens,
+                        interacao.criada_em.date(),
+                        modelo=interacao.modelo,
+                        registrar_sql=interacao.sql_executados.append,
+                    )
+                )
+        except agente_edicoes.ErroAgenteEdicoes as erro:
+            resposta, estado_final = str(erro), "falhou"
+        else:
+            estado_final = "respondida"
+        _exibir_resposta(resposta, estado_final)
+        _concluir_interacao(interacao, conversas, resposta, estado_final)
 
 
 def interface() -> None:

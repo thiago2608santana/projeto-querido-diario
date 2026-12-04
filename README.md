@@ -195,6 +195,23 @@ edição pelo ID. O módulo
 valida os argumentos, monta os `SELECT` predefinidos e chama `run_sql` pelo MCP.
 O acesso ao catálogo nessa aba usa as credenciais MCP.
 
+**Perguntar** usa as ferramentas predefinidas. **Explorar com SQL** permite
+combinar filtros e agregações em um `SELECT` sobre `querido_diario.edicoes`.
+Configure `NEON_ROLE_NAME` com um papel dedicado de leitura nessa tabela e
+defina seu `statement_timeout` no Postgres. O painel valida e mostra o SQL
+antes de abrir a sessão MCP. Clique em **Executar consulta** para aprovar
+apenas a proposta exibida. **Cancelar consulta** encerra a interação.
+
+O painel persiste a pergunta, o modelo, a data, o SQL proposto, as consultas
+encaminhadas ao MCP, a resposta e o estado em
+`observabilidade.interacoes_agente`. Para instalar a tabela em outro banco,
+execute [schema_historico_agente.sql](querido_diario/schema_historico_agente.sql)
+com um papel de administração. Para a gravação, prefira
+`NEON_HISTORICO_DATABASE_URL` com um papel que tenha `SELECT`, `INSERT` e
+`UPDATE` apenas nessa tabela e `USAGE` no esquema. Quando a variável estiver ausente, o painel usa
+`DATABASE_URL`. A gravação usa uma conexão PostgreSQL direta do painel. O
+MCP do agente permanece em modo somente leitura.
+
 ```mermaid
 sequenceDiagram
     participant P as Streamlit
@@ -202,29 +219,48 @@ sequenceDiagram
     participant O as OpenAI Responses
     participant M as Neon MCP
     participant N as Neon Postgres
+    participant H as Histórico do agente
     P->>A: Pergunta, contexto recente e data de referência
-    A->>M: Abrir sessão e verificar o contrato de run_sql
-    M-->>A: Argumentos aceitos
-    A->>O: Mensagens e ferramentas tipadas
-    loop Chamadas de ferramenta quando necessárias
-        O-->>A: Operação e argumentos
-        A->>M: run_sql com SELECT preparado
-        M->>N: Consultar querido_diario.edicoes
-        N-->>M: Linhas do catálogo
-        M-->>A: Resultado da consulta
-        A->>O: Contagem, lista de municípios ou metadados e links
+    alt Explorar com SQL
+        A->>O: Pedir proposta SQL para o catálogo
+        O-->>A: SQL proposto
+        A-->>P: Mostrar SQL validado
+        P->>H: Registrar proposta pendente por PostgreSQL
+        opt Usuário aprova
+            P->>A: Aprovar o SQL exibido
+            A->>M: Abrir sessão e enviar o SELECT aprovado
+            M->>N: Ler querido_diario.edicoes
+            N-->>M: Linhas do catálogo
+            M-->>A: Resultado da consulta
+            A->>O: Interpretar as linhas obtidas
+            O-->>A: Resposta em português
+        end
+    else Perguntar
+        A->>M: Abrir sessão e descobrir run_sql
+        A->>O: Mensagens e ferramentas tipadas
+        loop Chamadas de ferramenta quando necessárias
+            O-->>A: Operação e argumentos
+            A->>M: run_sql com SELECT preparado
+            M->>N: Ler querido_diario.edicoes
+            N-->>M: Linhas do catálogo
+            M-->>A: Resultado da consulta
+            A->>O: Contagem ou metadados
+        end
+        O-->>A: Resposta em português
     end
-    O-->>A: Resposta em português
-    A-->>P: Exibir resposta na conversa
+    A-->>P: Resultado da interação
+    P->>H: Registrar o desfecho por PostgreSQL
 ```
 
 O painel envia a pergunta e os pares bem-sucedidos entre as últimas seis
 interações da sessão. A OpenAI recebe esse contexto e os resultados das
 ferramentas. O aplicativo desativa o rastreamento do Agents SDK e solicita
 `store=False` na API Responses. **Nova conversa** limpa o histórico da sessão.
-Cada pergunta abre e fecha a própria sessão MCP. O agente tem limite de seis
-turnos por pergunta. Falhas de configuração, consulta ou modelo aparecem como
-erros na conversa. Uma consulta bem-sucedida pode retornar um recorte vazio.
+Cada pergunta no modo predefinido e cada proposta aprovada abrem e fecham
+a própria sessão MCP. O modo predefinido tem limite de seis turnos por
+pergunta. A proposta e a síntese exploratórias têm limite de dois turnos em
+cada etapa. Falhas de configuração, consulta ou modelo aparecem como erros
+na conversa. Uma consulta bem-sucedida pode retornar um recorte vazio.
 
 ## Coletar edições
 
