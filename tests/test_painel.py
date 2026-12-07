@@ -1,23 +1,22 @@
 """Regressões do controlador local e dos filtros usados pelo painel.
 
-Os dados de entrada representam escolhas e argumentos do usuário ou estados de processos
-simulados. Os casos conferem as saídas oferecidas pelo painel e seus validadores.
+Os dados de entrada representam escolhas do usuário e estados de operações
+simuladas. Os casos conferem as saídas oferecidas pelo painel e seus validadores.
 """
 
+import logging
 import unittest
 from datetime import date
-from unittest.mock import Mock, patch
+from threading import Event
+from unittest.mock import patch
 
-from app import Execucao, codigos, datas
+from app import Execucao, TarefaPainel, codigos
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
+from querido_diario.operacoes import validar_periodo, verificar_cancelamento
 
 
 class PainelTest(unittest.TestCase):
-    """Valida o painel sem iniciar subprocessos ou acessar serviços.
-
-    Os dados de entrada representam escolhas e argumentos do usuário ou estados de processos
-    simulados. Os casos conferem as saídas oferecidas pelo painel e seus validadores.
-    """
+    """Valida os filtros e o executor do painel sem acessar serviços."""
 
     def test_capitais_e_codigos_manuais_sem_duplicatas(self) -> None:
         """Combina os códigos selecionados preservando a ordem e o formato IBGE.
@@ -38,60 +37,62 @@ class PainelTest(unittest.TestCase):
                 codigos(valor, True)
 
     def test_datas_opcionais_e_invertidas(self) -> None:
-        """Transforma apenas datas preenchidas e rejeita intervalos invertidos.
-
-        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
-        processos simulados.
-
-        Returns:
-            None. As asserções sinalizam divergências no comportamento descrito.
-        """
+        """Valida recortes com extremos opcionais."""
         dia = date(2026, 8, 24)
-        self.assertEqual(datas(None, dia), ["--fim", "2026-08-24"])
-        self.assertEqual(datas(None, None), [])
+        validar_periodo(None, dia)
+        validar_periodo(None, None)
         with self.assertRaises(ValueError):
-            datas(dia, date(2026, 8, 23))
+            validar_periodo(dia, date(2026, 8, 23))
 
     def test_controlador_nao_aceita_duas_execucoes(self) -> None:
-        """Rejeita uma nova execução enquanto o subprocesso anterior está ativo.
-
-        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
-        processos simulados.
-
-        Returns:
-            None. As asserções sinalizam divergências no comportamento descrito.
-        """
+        """Rejeita concorrência e confirma o cancelamento na thread de trabalho."""
         painel = Execucao()
-        self.addCleanup(painel.pasta.cleanup)
-        with patch("app.subprocess.Popen") as iniciar:
-            iniciar.return_value.poll.return_value = None
-            painel.iniciar("Coleta", ["sync", "--municipio", "3550308"])
-            with self.assertRaises(ValueError):
-                painel.iniciar("Outra", ["sync"])
-            iniciar.assert_called_once()
-            painel.cancelar()
-            iniciar.return_value.terminate.assert_called_once()
-            self.assertTrue(painel.cancelada)
+        comecou = Event()
+        terminou = Event()
+        iniciar = painel._executar
 
-    def test_resultado_invalido_nao_quebra_painel(self) -> None:
-        """Trata JSON escalar ou malformado como ausência de resumo, mantendo o log.
+        def acompanhar(tarefa: TarefaPainel) -> None:
+            """Sinaliza quando o controlador já publicou o desfecho."""
+            try:
+                iniciar(tarefa)
+            finally:
+                terminou.set()
 
-        Os dados de entrada representam escolhas e argumentos do usuário ou estados de
-        processos simulados.
+        def executar(cancelamento: Event) -> dict[str, object]:
+            """Aguarda a solicitação e interrompe a operação simulada."""
+            comecou.set()
+            cancelamento.wait(2)
+            verificar_cancelamento(cancelamento)
+            return {}
 
-        Returns:
-            None. As asserções sinalizam divergências no comportamento descrito.
-        """
+        with patch.object(painel, "_executar", side_effect=acompanhar):
+            painel.iniciar("Coleta", executar)
+            try:
+                self.assertTrue(comecou.wait(2))
+                with self.assertRaises(ValueError):
+                    painel.iniciar("Outra", executar)
+            finally:
+                painel.cancelar()
+                self.assertTrue(terminou.wait(2))
+        estado = painel.estado()
+        assert estado is not None
+        self.assertEqual(estado[1], "interrompida")
+        self.assertTrue(estado[2])
+
+    def test_publica_resultado_estruturado_e_log(self) -> None:
+        """Preserva datas e informa falha parcial sem serialização intermediária."""
         painel = Execucao()
-        self.addCleanup(painel.pasta.cleanup)
-        painel.processo = Mock()
-        painel.processo.poll.return_value = 1
-        (painel.raiz / "log").write_text("falha controlada")
-        for bruto in ("null", "[]", '"texto"', "{incompleto"):
-            with self.subTest(bruto=bruto):
-                (painel.raiz / "resultado").write_text(bruto)
-                estado = painel.estado()
-                self.assertIsNotNone(estado)
-                assert estado is not None
-                self.assertEqual(estado[3], {})
-                self.assertEqual(estado[4], "falha controlada")
+        dia = date(2026, 8, 24)
+
+        def executar(cancelamento: Event) -> dict[str, object]:
+            """Simula cobertura parcialmente bem-sucedida."""
+            logging.getLogger("querido_diario.fonte").warning("falha simulada")
+            return {"inicio": dia, "falhas": 1}
+
+        painel._executar(executar)
+        painel.titulo = "Cobertura"
+        estado = painel.estado()
+        assert estado is not None
+        self.assertEqual(estado[1], "com_falhas")
+        self.assertEqual(estado[3], {"inicio": dia, "falhas": 1})
+        self.assertIn("falha simulada", estado[4])

@@ -4,7 +4,6 @@ O transporte simulado controla respostas HTTP e falhas de leitura em cada tentat
 verificam aplicação dos limites e preservação do diagnóstico de cobertura.
 """
 
-import argparse
 import os
 import unittest
 from datetime import date
@@ -12,7 +11,7 @@ from unittest.mock import patch
 
 import httpx
 
-from querido_diario.__main__ import cobertura
+from querido_diario.operacoes import cobertura
 
 
 class TimeoutCoberturaTest(unittest.TestCase):
@@ -21,18 +20,6 @@ class TimeoutCoberturaTest(unittest.TestCase):
     O transporte simulado controla respostas HTTP e falhas de leitura em cada tentativa. Os
     testes verificam aplicação dos limites e preservação do diagnóstico de cobertura.
     """
-
-    def argumentos(self) -> argparse.Namespace:
-        """Fornece um município e um período inclusivo para as duas consultas.
-
-        As duas consultas da cobertura compartilham o mesmo código IBGE.
-
-        Returns:
-            Namespace para executar a cobertura de um município em um recorte fixo.
-        """
-        return argparse.Namespace(
-            municipio=["5208707"], inicio=date(2026, 11, 1), fim=date(2026, 11, 3)
-        )
 
     def test_padrao_e_valor_personalizado(self) -> None:
         """Aplica o timeout de leitura às consultas da última edição e do período.
@@ -64,14 +51,14 @@ class TimeoutCoberturaTest(unittest.TestCase):
                 with (
                     patch.dict(os.environ, ambiente, clear=True),
                     patch(
-                        "querido_diario.__main__.httpx.Client",
+                        "querido_diario.operacoes.httpx.Client",
                         side_effect=lambda **kwargs: client_type(
                             transport=httpx.MockTransport(responder), **kwargs
                         ),
                     ) as criar,
-                    patch("querido_diario.__main__.intervalo_api", return_value=0),
+                    patch("querido_diario.operacoes.intervalo_api", return_value=0),
                 ):
-                    resultado = cobertura(self.argumentos())
+                    resultado = cobertura(["5208707"], date(2026, 11, 1), date(2026, 11, 3))
                 timeout = criar.call_args.kwargs["timeout"]
                 self.assertEqual(timeout.read, esperado)
                 self.assertEqual(timeout.connect, 8)
@@ -90,10 +77,10 @@ class TimeoutCoberturaTest(unittest.TestCase):
             with (
                 self.subTest(valor=valor),
                 patch.dict(os.environ, {"QD_TIMEOUT_COBERTURA": valor}, clear=True),
-                patch("querido_diario.__main__.httpx.Client") as criar,
+                patch("querido_diario.operacoes.httpx.Client") as criar,
             ):
                 with self.assertRaisesRegex(ValueError, "QD_TIMEOUT_COBERTURA"):
-                    cobertura(self.argumentos())
+                    cobertura(["5208707"], date(2026, 11, 1), date(2026, 11, 3))
                 criar.assert_not_called()
 
     def test_timeout_e_falha_com_retentativas(self) -> None:
@@ -125,12 +112,12 @@ class TimeoutCoberturaTest(unittest.TestCase):
         cliente = httpx.Client(transport=httpx.MockTransport(responder))
         with (
             patch.dict(os.environ, {}, clear=True),
-            patch("querido_diario.__main__.httpx.Client", return_value=cliente),
-            patch("querido_diario.__main__.intervalo_api", return_value=0),
+            patch("querido_diario.operacoes.httpx.Client", return_value=cliente),
+            patch("querido_diario.operacoes.intervalo_api", return_value=0),
             patch("querido_diario.fonte.time.sleep"),
             self.assertLogs("querido_diario.fonte", level="WARNING"),
         ):
-            resultado = cobertura(self.argumentos())
+            resultado = cobertura(["5208707"], date(2026, 11, 1), date(2026, 11, 3))
         self.assertEqual(chamadas, 8)
         self.assertEqual(resultado["falhas"], 1)
         self.assertIsNone(resultado["cobertura"][0]["registros"])

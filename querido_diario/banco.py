@@ -275,6 +275,15 @@ def confirmar(db: Conexao, perfil: str, ids: list[str]) -> None:
         )
 
 
+def consultar_edicao(db: Conexao, edicao_id: str) -> Registro | None:
+    """Retorna os metadados de uma edição pelo ID canônico ou alternativo."""
+    return db.execute(
+        """SELECT * FROM querido_diario.edicoes WHERE id = coalesce(
+           (SELECT edicao_id FROM querido_diario.referencias_edicao WHERE origem_id=%s), %s)""",
+        (edicao_id, edicao_id),
+    ).fetchone()
+
+
 def pdf_para_envio(db: Conexao, edicao_id: str) -> Registro | None:
     """Busca a referência local e o estado da última cópia confirmada.
 

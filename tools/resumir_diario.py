@@ -4,19 +4,13 @@ Recebe texto integral de uma edição e prepara blocos para a API Responses. A s
 pontos selecionados e as passagens que os sustentam, com estatísticas sobre o processamento.
 """
 
-import argparse
 import os
 import re
-import sys
 import textwrap
 from collections import Counter
-from pathlib import Path
 
-from dotenv import load_dotenv
-from openai import OpenAI, OpenAIError
+from openai import OpenAI
 from pydantic import BaseModel, ConfigDict, ValidationError
-
-from querido_diario.fonte import carregar_texto
 
 RODAPE = re.compile(
     r"(?:p[áa]gina\s+\d+(?:\s+(?:de|/)\s*\d+)?|"
@@ -351,39 +345,3 @@ def _resumir_blocos(cliente: OpenAI, modelo: str, blocos: list[str]) -> list[Pon
             proximos.append(grupos[-1])
         grupos = proximos
     return grupos[0] if grupos else []
-
-
-def main() -> int:
-    """Lê o TXT local e escreve o resumo JSON na saída padrão.
-
-    Lê o caminho da linha de comando e serializa o resultado em JSON.
-
-    Returns:
-        Código da execução da CLI de resumo.
-    """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("txt", type=Path)
-    parser.add_argument("--modelo")
-    parser.add_argument("--max-blocos", type=int, default=64)
-    parser.add_argument("--manter-rodapes", action="store_true")
-    args = parser.parse_args()
-    load_dotenv()
-    try:
-        resumo = resumir_diario(
-            carregar_texto(args.txt),
-            modelo=args.modelo,
-            max_blocos=args.max_blocos,
-            limpar_rodapes=not args.manter_rodapes,
-        )
-    except OpenAIError as exc:
-        print(f"Falha na OpenAI ({type(exc).__name__}).", file=sys.stderr)
-        return 1
-    except (ValueError, RuntimeError, OSError) as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
-    print(resumo.model_dump_json(indent=2))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
