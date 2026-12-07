@@ -4,16 +4,15 @@ Os casos combinam metadados da fonte, arquivos locais temporários e conexões d
 asserções observam o reaproveitamento do acervo e o progresso de cada lote.
 """
 
-import argparse
 import tempfile
 import unittest
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from querido_diario.__main__ import _processar, sync
 from querido_diario.coleta import _existente, coletar_edicao
 from querido_diario.fonte import arquivar
+from querido_diario.operacoes import _processar, coletar
 from querido_diario.tipos import EdicaoFonte, ResumoColeta
 
 
@@ -78,14 +77,13 @@ class ColetaTest(unittest.TestCase):
         """
         with (
             tempfile.TemporaryDirectory() as pasta,
-            patch("querido_diario.__main__.StoragePDF.do_ambiente") as storage,
+            patch("querido_diario.operacoes.StoragePDF.do_ambiente") as storage,
             patch("querido_diario.banco.iniciar") as iniciar,
         ):
             manifesto = Path(pasta) / "manifesto.json"
             manifesto.write_text("[]")
-            args = argparse.Namespace(manifesto=manifesto, inicio=None, fim=None)
             with self.assertRaises(ValueError):
-                sync(Mock(), args)
+                coletar(Mock(), manifesto=manifesto)
             iniciar.assert_not_called()
             storage.assert_not_called()
 

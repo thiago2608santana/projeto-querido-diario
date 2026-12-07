@@ -101,9 +101,9 @@ Uma linha por operação `sync` ou `enviar-pdfs` iniciada após a instalação d
 
 | Coluna | Tipo | Aceita NULL? | Descrição |
 | --- | --- | --- | --- |
-| `id` | uuid | Não | Identificador gerado pela CLI antes do processamento. |
+| `id` | uuid | Não | Identificador gerado pelo pipeline antes do processamento. |
 | `operacao` | text | Não | Comando executado. |
-| `origem` | text | Não | Ponto de entrada informado pelo processo, `cli` ou `streamlit`. |
+| `origem` | text | Não | Ponto de entrada informado pelo chamador. Usa `python` por padrão e `streamlit` no painel. Registros históricos podem ter origem `cli`. |
 | `parametros` | jsonb | Não | Recorte solicitado e opções, incluindo quantidade de entradas quando há manifesto. |
 | `iniciada_em` | timestamptz | Não | Horário de abertura no banco. |
 | `encerrada_em` | timestamptz | Sim | Horário em que o processo confirmou o encerramento. |

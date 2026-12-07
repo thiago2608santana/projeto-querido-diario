@@ -4,11 +4,6 @@ Ferramenta para um par identificado de referências da mesma edição. Opera em 
 fornecida pelo chamador e contabiliza os eventos transferidos à identidade canônica.
 """
 
-import os
-from pathlib import Path
-
-from dotenv import load_dotenv
-
 from querido_diario import banco, coleta
 from querido_diario.fonte import validar_edicao
 from querido_diario.tipos import Conexao
@@ -95,10 +90,3 @@ def consolidar(db: Conexao) -> int:
         ).rowcount
         db.execute("DELETE FROM querido_diario.edicoes WHERE id=%s", (S3,))
         return eventos
-
-
-if __name__ == "__main__":
-    load_dotenv(Path.cwd() / ".env", override=False)
-    with banco.conectar(os.environ["DATABASE_URL"]) as db:
-        banco.iniciar(db)
-        print(f"Consolidação verificada. Eventos transferidos: {consolidar(db)}.")

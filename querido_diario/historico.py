@@ -1,11 +1,10 @@
 """Persistência do histórico operacional das coletas e dos envios de PDFs.
 
 Recebe o contexto e os resultados de uma operação. Registra a execução, seus eventos e o
-estado final no Neon, além de preparar os registros consultados pelo painel e pela CLI.
+estado final no Neon, além de preparar os registros consultados pelo painel e por outros chamadores Python.
 """
 
 import logging
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -94,7 +93,12 @@ class Execucao:
 
 @contextmanager
 def registrar(
-    db: Conexao, operacao: str, parametros: Registro, resumo: ResumoColeta | ResumoEnvio
+    db: Conexao,
+    operacao: str,
+    parametros: Registro,
+    resumo: ResumoColeta | ResumoEnvio,
+    *,
+    origem: str = "python",
 ) -> Iterator[Execucao]:
     """Abre o histórico antes do trabalho e registra seu encerramento quando possível.
 
@@ -105,12 +109,12 @@ def registrar(
         operacao: Nome da operação executada.
         parametros: Parâmetros seguros para persistência em JSON.
         resumo: Dicionário de contadores atualizado pelo pipeline em execução.
+        origem: Identifica o chamador que iniciou a execução.
 
     Yields:
         Contexto da operação que fornece o ID e permite registrar eventos.
     """
     tarefa = Execucao(db, uuid4())
-    origem = "streamlit" if os.getenv("QD_ORIGEM_EXECUCAO") == "streamlit" else "cli"
     db.execute(
         """INSERT INTO querido_diario.execucoes(id, operacao, origem, parametros)
                   VALUES (%s,%s,%s,%s)""",

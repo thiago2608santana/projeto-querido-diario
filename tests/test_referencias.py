@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from querido_diario import coleta
-from querido_diario.__main__ import _processar
+from querido_diario.operacoes import _processar
 from querido_diario.tipos import EdicaoFonte, ResumoColeta
 
 CAMINHO = "3205309/2026-01-02/" + "a" * 40 + ".pdf"

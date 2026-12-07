@@ -11,7 +11,7 @@ com revisão humana.
 
 ## Arquitetura
 
-`app.py` chama a CLI para verificar cobertura, coletar edições, enviar PDFs
+`app.py` chama funções Python para verificar cobertura, coletar edições, enviar PDFs
 pendentes e consultar o histórico. **Diários Neon** lê o catálogo diretamente
 do Postgres e baixa PDFs confirmados no Object Storage. **Pergunte aos diários**
 usa o [fluxo do agente](#pergunte-aos-diários).
@@ -20,32 +20,32 @@ usa o [fluxo do agente](#pergunte-aos-diários).
 
 ```mermaid
 flowchart TD
-    QD["API do Querido Diário"] -->|"Listagem de edições"| Sync["CLI sync"]
+    QD["API do Querido Diário"] -->|"Listagem de edições"| Sync["Coleta"]
     Manifesto["Manifesto JSON"] -->|"Listagem alternativa"| Sync
-    QD -->|"Disponibilidade na fonte"| Cobertura["CLI cobertura"]
+    QD -->|"Disponibilidade na fonte"| Cobertura["Cobertura"]
     Originais["Links dos arquivos"] -->|"Downloads"| Sync
     Sync --> Arquivos["Acervo local"]
     Sync -->|"Edições, trechos e eventos"| Neon["Neon Postgres"]
     Sync -->|"Quando configurado"| Upload["Envio de PDFs"]
-    CLIEnvio["CLI enviar-pdfs"] --> Upload
+    Envio["Reenvio de PDFs"] --> Upload
     Arquivos -->|"PDFs locais"| Upload
     Upload --> Bucket["Neon Object Storage"]
     Upload -->|"Confirmação e eventos"| Neon
-    Neon -->|"Trechos pendentes"| Indexar["CLI indexar"]
+    Neon -->|"Trechos pendentes"| Indexar["Indexação"]
     Indexar -->|"Geração de embeddings"| Embed["OpenAI ou Ollama"]
     Indexar -->|"Upsert por ID de trecho"| Pinecone["Pinecone"]
     Indexar -->|"Confirmação após upsert"| Neon
 ```
 
-### Busca de trechos pela CLI
+### Busca de trechos
 
 ```mermaid
 flowchart TD
-    Busca["CLI buscar"] -->|"Lexical ou híbrida"| Lexical["Busca textual no Neon"]
+    Busca["Busca"] -->|"Lexical ou híbrida"| Lexical["Busca textual no Neon"]
     Busca -->|"Semântica ou híbrida"| Embedding["Embedding da consulta"]
     Embedding --> Pinecone["IDs de trechos no Pinecone"]
     Pinecone --> Recuperar["Texto e referências no Neon"]
-    Lexical -->|"Lexical"| Resultado["Resultados JSON"]
+    Lexical -->|"Lexical"| Resultado["Registros Python"]
     Recuperar -->|"Semântica"| Resultado
     Lexical -->|"Híbrida"| Fusao["Fusão de rankings RRF"]
     Recuperar -->|"Híbrida"| Fusao
@@ -61,8 +61,23 @@ Execute os comandos abaixo a partir da raiz do projeto.
    e a coleta, basta essa variável com uma conta do
    Neon autorizada a criar o esquema. Prefira a URL fornecida pelo Neon com TLS.
    Variáveis exportadas no terminal têm precedência sobre o `.env`.
-3. Rode `uv run --locked python -m querido_diario init` para criar o esquema
-   `querido_diario`. O comando pode ser repetido e `sync` também prepara o esquema.
+3. A primeira coleta ou envio de PDFs prepara o esquema `querido_diario`.
+   Para preparar o esquema separadamente, abra uma sessão Python 3.13 no
+   ambiente do projeto e execute:
+
+   ```python
+   import os
+
+   from dotenv import load_dotenv
+
+   from querido_diario import banco
+
+   load_dotenv()
+   with banco.conectar(os.environ["DATABASE_URL"]) as db:
+       banco.iniciar(db)
+   ```
+
+   A inicialização pode ser repetida.
 4. Para a busca semântica, crie um índice **denso** no Pinecone e informe
    `PINECONE_INDEX_NAME` e `PINECONE_API_KEY`. Use métrica cosseno e a dimensão
    do modelo de embeddings. O padrão é OpenAI `text-embedding-3-small`,
@@ -81,10 +96,7 @@ uv run --locked python -m streamlit run app.py --server.address 127.0.0.1
 ```
 
 Abra o endereço local indicado no terminal (normalmente
-`http://127.0.0.1:8501`). O painel usa o mesmo `.env` e acervo da CLI.
-Se um servidor já estava aberto, encerre-o com Ctrl+C e inicie novamente
-com o comando acima. O painel usa o Python do `.venv` do projeto para
-executar a CLI quando esse ambiente existe.
+`http://127.0.0.1:8501`). O painel lê o `.env` da raiz do projeto.
 
 O painel abre em **Diários Neon**, com uma apresentação do projeto e a seção
 **Sobre o acervo** acima das abas. Use **Pergunte aos diários** para conversar
@@ -112,10 +124,9 @@ a aba localmente com `QD_HABILITAR_OPERACOES=false` no `.env`.
   A data reflete o acervo da fonte, que pode estar defasado em relação à prefeitura.
   O timeout de leitura da cobertura é de **45 segundos** por padrão. Para ajustar,
   defina `QD_TIMEOUT_COBERTURA=45` no `.env`, com um número positivo de segundos.
-  A configuração vale para o painel e para a CLI. Cada consulta pode fazer até
+  Cada consulta pode fazer até
   quatro tentativas, portanto o tempo total pode exceder esse valor. Timeouts
   continuam sendo apresentados como falhas de consulta.
-  Pela CLI: `uv run --locked python -m querido_diario cobertura --municipio 3550308 --inicio 2026-11-01 --fim 2026-11-14`.
 - **Diários Neon** lista todas as edições registradas, inclusive as que possuem
   apenas metadados. Selecione **Todos os estados**, uma UF ou **Sem UF** (quando
   houver registros sem sigla). Use **Página** para percorrer os resultados, em
@@ -136,17 +147,14 @@ a aba localmente com `QD_HABILITAR_OPERACOES=false` no `.env`.
 Pressione **Iniciar coleta** para gravar edições. Enter nos campos do formulário
 mantém os valores em edição. Em **Histórico**, clique em **Consultar histórico**
 para listar as últimas 50 execuções ou informe o ID para ver os diários, links e
-falhas daquela execução. Pela CLI:
-
-```sh
-uv run --locked python -m querido_diario historico
-uv run --locked python -m querido_diario historico --id UUID_DA_EXECUCAO
-```
+falhas daquela execução. Em Python, importe `historico` de `querido_diario` e
+use `historico.consultar(db, None)` com a conexão aberta. Para consultar os
+eventos de uma execução, passe seu ID como `UUID`.
 
 O histórico no Neon cobre coletas por período e manifesto, além do envio de PDFs
-pendentes, pelo painel e pelo terminal. A cobertura continua consultando apenas
-a API. O registro começa após validar os argumentos/manifesto, conectar ao banco
-e preparar o esquema. As tabelas são criadas por `init`, `sync` ou `enviar-pdfs`.
+pendentes, tanto no painel quanto em chamadas Python. A cobertura consulta a API
+pública. O registro começa depois da validação dos filtros e do manifesto e da
+preparação do esquema.
 Edições antigas passam a aparecer no histórico quando forem processadas novamente.
 
 Cada evento de edição distingue **inserida**, **atualizada** e **reutilizada**.
@@ -154,17 +162,16 @@ O upload tem evento próprio: se ele falhar, a edição já confirmada continua
 associada à coleta. Uma **retentativa** identifica a etapa e o erro transitório
 mesmo quando a operação termina com sucesso. Uma **falha** identifica uma etapa
 que não concluiu. Use os eventos para acompanhar uma execução aberta. O resumo
-com os contadores é gravado ao encerrar. Interromper pelo painel ou com Ctrl+C
-marca o encerramento quando o banco está acessível. Uma queda abrupta do processo
+com os contadores é gravado ao encerrar. Use **Interromper execução** no painel
+para registrar a interrupção quando o banco está acessível. Uma queda abrupta do processo
 ou do banco pode deixar a execução **aberta**, com os eventos já confirmados.
 Se o Postgres falhar ao registrar uma retentativa, a coleta informa no log a
 etapa e o motivo HTTP e a operação é interrompida.
 
-O painel é local, sem autenticação, e executa um subprocesso da CLI de cada vez
-por servidor Streamlit. Deixe o servidor aberto durante a execução. O painel
-mantém o log textual da última tarefa em arquivos temporários. As execuções de
-coleta e envio podem ser consultadas no histórico do Neon. A busca de trechos
-e a indexação continuam disponíveis na CLI.
+O painel é local, sem autenticação, e executa uma tarefa de cada vez em
+segundo plano. Ele mantém em memória as mensagens recentes e o resultado da
+última tarefa. O cancelamento é cooperativo. Uma requisição ou um envio em
+andamento pode precisar concluir ou atingir o timeout antes da interrupção.
 
 ## Pergunte aos diários
 
@@ -287,29 +294,38 @@ na conversa. Uma consulta bem-sucedida pode retornar um recorte vazio.
 Exemplo com Campinas (código IBGE 3509502). As datas são inclusivas e podem ser
 ajustadas conforme a cobertura do município.
 
-```bash
-uv run --locked python -m querido_diario sync \
-  --municipio 3509502 --inicio 2026-08-24 --fim 2026-08-28
+Nos exemplos a seguir, reutilize os imports e a configuração do ambiente
+da seção **Configuração**.
+
+```python
+from datetime import date
+from pathlib import Path
+
+from querido_diario import operacoes
+
+with banco.conectar(os.environ["DATABASE_URL"]) as db:
+    resultado = operacoes.coletar(
+        db, municipios=["3509502"], inicio=date(2026, 8, 24), fim=date(2026, 8, 28)
+    )
 ```
 
-Repita `--municipio` para incluir outras cidades. Para atualizar o acervo sem
-informar datas, rode `sync --municipio 3509502 --dias 7`. Isso revisita a janela
-recente, incluindo o dia atual em São Paulo. Para detectar edições históricas
-adicionadas mais tarde, revisite períodos anteriores. Agende a execução no seu
-ambiente se quiser uma coleta recorrente.
+Inclua outros códigos na lista `municipios`. Se omitir as datas, a coleta revisita
+os últimos sete dias, incluindo o dia atual em São Paulo. Ajuste essa janela
+com `dias`. Para detectar edições históricas adicionadas mais tarde, revisite os
+períodos anteriores. Para verificar a cobertura sem abrir o Neon, use
+`operacoes.cobertura(["3509502"], date(2026, 8, 24), date(2026, 8, 28))`.
 
 A API é paginada por município e dia. A coleta faz novas tentativas em falhas
 transitórias, respeita um limite configurável de até 60 requisições por minuto e
-grava cada edição em uma transação. Se houver falhas, consulte o resumo JSON e
-os avisos em stderr. Uma saída com código 1 sinaliza falha operacional.
+grava cada edição em uma transação. Se houver falhas, consulte o campo `falhas` do resultado, o histórico e os logs.
 Respostas 404/410 de arquivos preservam os links no registro para nova tentativa.
 A ausência de resultados para uma data pode refletir a cobertura da fonte.
 Se a API de listagem estiver fora do ar, você pode importar um resultado de
-`/gazettes` salvo anteriormente com
-`uv run --locked python -m querido_diario sync --manifesto edicoes.json`.
+`/gazettes` salvo anteriormente. Dentro do bloco `with` do exemplo, use
+`operacoes.coletar(db, manifesto=Path("edicoes.json"))`.
 O arquivo deve conter a lista `gazettes` do JSON da API, e o download ainda
 depende de os links de arquivo estarem acessíveis.
-O limite do manifesto é 5 MiB, tanto na CLI quanto no painel. A estrutura é
+O limite do manifesto é 5 MiB, tanto na função quanto no painel. A estrutura é
 validada antes de preparar o esquema e o storage; registros inválidos são
 contabilizados como falhas sem impedir o processamento dos demais.
 
@@ -323,7 +339,7 @@ Ao reutilizar arquivos, o pipeline confere o SHA-256 de PDFs e TXTs e rejeita
 caminhos fora do acervo. Arquivos corrompidos são baixados novamente. Essa
 verificação lê os arquivos locais e pode aumentar o tempo da sincronização.
 
-O texto do Querido Diário tem preferência. Com `--docling`, a coleta tenta
+O texto do Querido Diário tem preferência. Com `docling=True`, a coleta tenta
 extrair texto do PDF quando o TXT não está disponível. A primeira execução do
 Docling pode baixar modelos. Uma edição sem texto ainda fica registrada com
 seus metadados e links. Os resultados de busca apontam para a edição e a posição
@@ -366,23 +382,25 @@ listar buckets e houver exatamente um, o pipeline também consegue identificá-l
 sem essa variável. A credencial precisa permitir consultar metadados e gravar
 objetos no destino. O pipeline usa HTTPS e endereçamento S3 por caminho.
 
-Para enviar os PDFs de Goiânia que já estão no Mac, execute:
+Exemplo para enviar PDFs de Goiânia já coletados:
 
-```bash
-uv run --locked python -m querido_diario enviar-pdfs --municipio 5208707 --inicio 2026-11-01 --fim 2026-11-11
+```python
+with banco.conectar(os.environ["DATABASE_URL"]) as db:
+    resultado = operacoes.enviar_pdfs(
+        db, municipio="5208707", inicio=date(2026, 11, 1), fim=date(2026, 11, 11)
+    )
 ```
 
-O comando usa os caminhos existentes no Postgres, sem chamar a API do Querido
-Diário. Sem filtros, envia até 500 edições pendentes por execução. Ajuste com
-`--maximo`. O comando aplica a migração de armazenamento automaticamente.
-Após atualizar um banco existente, rode `init`, `sync` ou `enviar-pdfs` antes
-de usar `buscar`.
+A função usa os caminhos existentes no Postgres e aplica a migração de
+armazenamento automaticamente. Sem filtros, considera até 500 edições
+pendentes por execução. Ajuste esse limite com `maximo`. Após atualizar um
+banco existente, use `banco.iniciar(db)` para preparar o esquema antes da busca.
 
-Com as credenciais configuradas, `sync` também envia os PDFs automaticamente.
-Use `sync --sem-storage` para coletar apenas no acervo local. No resumo de
-`sync`, `pdfs` conta os PDFs locais e `pdfs_no_storage` conta os PDFs com
-cópia remota confirmada, inclusive cópias já registradas. `falhas_storage`
-conta problemas de envio e a edição permanece disponível para nova tentativa.
+Com as credenciais configuradas, `coletar` também envia os PDFs automaticamente.
+Passe `sem_storage=True` para manter os PDFs apenas no acervo local. No resumo da
+coleta, `pdfs` conta os PDFs locais e `pdfs_no_storage` conta as cópias remotas
+confirmadas, inclusive as já registradas. `falhas_storage` conta problemas de
+envio e a edição permanece disponível para nova tentativa.
 
 Os PDFs ficam no prefixo `querido-diario/pdf/`, com chave derivada do SHA-256.
 O Postgres guarda endpoint, bucket, chave, checksum e horário de confirmação.
@@ -393,21 +411,26 @@ em vez de publicar o PDF ou gerar uma URL assinada.
 
 ## Indexar e buscar
 
-```bash
-# Busca local ao acervo do Neon, sem chamar um modelo.
-uv run --locked python -m querido_diario buscar '"merenda escolar" OR alimentação' \
-  --municipio 3509502 --inicio 2026-08-01 --limite 10
+```python
+from querido_diario.vetores import BuscaVetorial
 
-# Gravar até 500 vetores pendentes no Pinecone.
-uv run --locked python -m querido_diario indexar --maximo 500
+with banco.conectar(os.environ["DATABASE_URL"]) as db:
+    resultados = operacoes.buscar(
+        db, '"merenda escolar" OR alimentação', municipio="3509502",
+        inicio=date(2026, 8, 1), limite=10,
+    )
+    if resultados:
+        edicao = banco.consultar_edicao(db, resultados[0]["edicao_id"])
 
-# Combinar termos e similaridade de significado.
-uv run --locked python -m querido_diario buscar 'compra de alimentos para escolas' \
-  --modo hibrida --municipio 3509502 --limite 10
-
-# Substitua ID_DA_EDICAO pelo campo edicao_id devolvido por buscar.
-uv run --locked python -m querido_diario edicao ID_DA_EDICAO
+    # Com Pinecone e o provedor de embeddings configurados:
+    indexados = BuscaVetorial().indexar(db, maximo=500)
+    hibridos = operacoes.buscar(
+        db, "compra de alimentos para escolas", modo="hibrida", municipio="3509502"
+    )
 ```
+
+Para exportar resultados como JSON com datas e IDs em texto, use
+`json.dumps(resultados, default=str, ensure_ascii=False)`.
 
 - **Lexical** usa busca textual do Postgres em português com índice GIN.
   Aspas pesquisam uma sequência de palavras e `OR` combina alternativas.
@@ -417,9 +440,9 @@ uv run --locked python -m querido_diario edicao ID_DA_EDICAO
   É útil quando a consulta mistura expressões exatas e conceitos relacionados.
 
 Cada resultado contém evidência, ID do trecho, município, data, edição, URLs
-originais e caminhos no acervo. Um agente pode consumir o JSON de `buscar`,
+originais e caminhos no acervo. Um agente pode consumir os registros retornados por `buscar`,
 usar a evidência para elaborar respostas e citar `url_original`. O comando
-`edicao` retorna também o JSON integral da API, incluindo campos que não foram
+`banco.consultar_edicao` retorna também o JSON integral da API, incluindo campos que não foram
 mapeados em colunas.
 
 A indexação é uma etapa separada para permitir coleta e busca textual sem gasto
@@ -498,30 +521,31 @@ resultados na sessão do kernel.
 Use o TXT integral que o pipeline guardou no caminho `texto_caminho` dentro
 de `QD_ACERVO`. Isso preserva mais estrutura do que concatenar os trechos
 de busca, que têm espaços normalizados e sobreposição. Configure
-`OPENAI_API_KEY` no ambiente ou no `.env` e rode na raiz do projeto:
+`OPENAI_API_KEY` no ambiente ou carregue o `.env` com `load_dotenv()`.
 
-```sh
-uv run --locked python -m tools.resumir_diario caminho/da/edicao.txt > resumo.json
+```python
+from pathlib import Path
+
+from querido_diario.fonte import carregar_texto
+from tools.resumir_diario import resumir_diario
+
+resumo = resumir_diario(carregar_texto(Path("caminho/da/edicao.txt")))
+Path("resumo.json").write_text(resumo.model_dump_json(indent=2), encoding="utf-8")
 ```
 
-A função `resumir_diario(texto)`, em `tools/resumir_diario.py`, aceita o
-conteúdo como `str`. Para chamá-la em um notebook, carregue o `.env` com
-`load_dotenv()` ou passe um cliente OpenAI já configurado. O modelo padrão
-é `gpt-4.1-mini`. Use `--modelo` ou `OPENAI_RESUMO_MODEL` para escolher
-outro GPT com suporte à API Responses e a Structured Outputs.
-
-O script identifica repetições de linhas inteiras com formatos conhecidos
-de rodapé. Use `--manter-rodapes` para desativar essa etapa. O GPT recebe
-instruções para ignorar entradas de sumário e preservar atos substantivos.
-O texto original é preservado no acervo.
+A função aceita o conteúdo como `str` e pode receber um cliente OpenAI
+configurado. O modelo padrão é `gpt-4.1-mini`. Use `modelo` ou
+`OPENAI_RESUMO_MODEL` para escolher outro GPT com suporte à API Responses e a
+Structured Outputs. Use `limpar_rodapes=False` para preservar as repetições de
+rodapé no texto enviado. O texto original é preservado no acervo.
 
 O fluxo divide o texto em blocos de até 16.000 bytes UTF-8 por padrão.
 O teto em bytes controla o volume enviado e funciona como margem conservadora,
 sem calcular a quantidade exata de tokens. Textos curtos exigem uma chamada.
 Para edições maiores, o GPT extrai candidatos por bloco e consolida os
 resultados em pares, selecionando os atos mais relevantes sem reescrever as
-evidências. `--max-blocos` limita o trabalho por edição. Se o texto exceder
-o limite, o script informa o erro antes de chamar a API.
+evidências. `max_blocos` limita o trabalho por edição. Se o texto exceder
+o limite, a função informa o erro antes de chamar a API.
 
 O JSON retorna até oito pontos com tema, descrição, citação e número do
 bloco processado. A citação é conferida no texto com espaços normalizados.
@@ -591,7 +615,7 @@ Consulte o [dicionário de dados](docs/dicionario-de-dados.md) para ver todas as
 | `querido_diario.vetores` | Confirmações por trecho e configuração de indexação. |
 | `querido_diario.execucoes` e `querido_diario.eventos_execucao` | Histórico de coletas e envios de PDFs. |
 | `querido_diario.referencias_edicao` | IDs alternativos e metadados da origem. |
-| `querido_diario/__main__.py` | CLI, configuração, validação dos argumentos e saída JSON. |
+| `querido_diario/operacoes.py` | Funções para cobertura, coleta, envio de PDFs e busca de trechos. |
 | `querido_diario/fonte.py` | HTTP, paginação, retentativas e arquivamento atômico. |
 | `querido_diario/coleta.py` | Identificação da edição, resolução dos arquivos, Docling e divisão do texto. |
 | `querido_diario/banco.py` e `schema.sql` | Esquema, transações, persistência e busca lexical. |
@@ -600,10 +624,9 @@ Consulte o [dicionário de dados](docs/dicionario-de-dados.md) para ver todas as
 | `querido_diario/vetores.py` | Embeddings, indexação, recuperação e fusão de resultados. |
 | `querido_diario/tipos.py` | Contratos de edições, filtros, resultados e conexão com o banco. |
 | `querido_diario/capitais.py` | Catálogo local das capitais e rótulos para seleção no painel. |
-| `app.py` | Abas Streamlit, controle do subprocesso da CLI, catálogo e sessão da conversa. |
+| `app.py` | Abas Streamlit, execução das tarefas em segundo plano, catálogo e sessão da conversa. |
 | `tools/agente_edicoes.py` | Agente de catálogo, ferramentas tipadas e consultas somente leitura pelo Neon MCP. |
 
-Valide a instalação com `uv run --locked python -m querido_diario --help`.
 Para executar os testes sem serviços externos, rode
 `uv run --locked python -m unittest discover -s tests -v`.
 
@@ -619,8 +642,8 @@ O `pyproject.toml` configura Ruff e mypy. Para executar as mesmas versões usada
 na revisão, com ferramentas isoladas do ambiente do pipeline:
 
 ```bash
-uvx --from ruff==0.12.0 ruff check app.py querido_diario tests
-uvx --from ruff==0.12.0 ruff format --check app.py querido_diario tests
+uvx --from ruff==0.12.0 ruff check app.py querido_diario tests tools
+uvx --from ruff==0.12.0 ruff format --check app.py querido_diario tests tools
 uvx --from mypy==1.17.1 mypy --python-executable .venv/bin/python
 uv run --locked python -m unittest discover -s tests -v
 ```
@@ -646,13 +669,13 @@ A coleta por API e por manifesto reconhece o caminho do bucket
 caracteres seguido de `.pdf`. As referências S3 e HTTPS equivalentes usam a mesma
 edição e o mesmo bloqueio. Município, data, número, indicador de edição extra e
 checksum continuam participando da identidade. Quando os IDs diferem, a tabela
-`referencias_edicao` guarda os metadados da origem e o comando `edicao` aceita
-também o ID antigo. O contador `edicoes` em `sync` conta entradas processadas:
+`referencias_edicao` guarda os metadados da origem e `banco.consultar_edicao` aceita
+também o ID antigo. O contador `edicoes` em `coletar` conta entradas processadas:
 duas referências podem corresponder a uma única edição no catálogo.
 
-Para instalações com o par histórico de Vitória de 02/01/2026, execute na raiz
-`uv run --locked python -m tools.consolidar_vitoria`. A migração é específica
+Para instalações com o par histórico de Vitória de 02/01/2026, chame
+`tools.consolidar_vitoria.consolidar(db)` depois de `banco.iniciar(db)`. A migração é específica
 dessa edição e pode ser repetida. Ela verifica arquivos, destino do PDF, trechos
 e confirmações vetoriais, transfere os eventos preservando o ID anterior e
-mantém os trechos da edição HTTPS. Use `init` para preparar o novo esquema em
+mantém os trechos da edição HTTPS. Use `banco.iniciar(db)` para preparar o novo esquema em
 outras instalações. Coletas novas também o preparam automaticamente.

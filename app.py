@@ -1,22 +1,16 @@
-"""Painel local de coleta do Querido Diário, usando a CLI como executora.
-
-O painel recebe ações e filtros do Streamlit. As operações de coleta e envio são delegadas à
-CLI, que devolve resumo JSON e mensagens de progresso. A consulta manual do catálogo e a
-conversa com o agente usam os clientes indicados em cada aba.
-"""
+"""Painel local de operações, catálogo e perguntas do Querido Diário."""
 
 import asyncio
-import json
 import logging
 import os
 import re
-import subprocess
-import sys
-import tempfile
+from collections import deque
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread, get_ident
 from typing import Literal
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -24,123 +18,136 @@ import streamlit as st
 from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 
-from querido_diario import banco, historico_agente
+from querido_diario import banco, historico, historico_agente
+from querido_diario import operacoes as pipeline
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
+from querido_diario.fonte import MAX_MANIFEST, ler_manifesto
 from querido_diario.storage import StoragePDF, copia_confirmada
-from querido_diario.tipos import Registro
+from querido_diario.tipos import Conexao, Registro
 from tools import agente_edicoes
 
-type EstadoExecucao = tuple[str, int | None, bool, Registro, str]
+type Situacao = Literal["concluida", "com_falhas", "falhou", "interrompida"]
+type EstadoExecucao = tuple[str, Situacao | None, bool, Registro, str]
+type TarefaPainel = Callable[[Event], Mapping[str, object]]
 
 ROOT = Path(__file__).resolve().parent
-# Não resolva o symlink: o caminho em .venv identifica o ambiente virtual.
-PIPELINE_PYTHON = ROOT / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
 DATE_ZONE = ZoneInfo("America/Sao_Paulo")
-MAX_MANIFEST = 5 * 1024 * 1024
+
+
+class _LogExecucao(logging.Handler):
+    """Guarda as mensagens recentes da thread que executa a tarefa."""
+
+    def __init__(self) -> None:
+        """Restringe o buffer à thread atual."""
+        super().__init__()
+        self.thread_id = get_ident()
+        self.mensagens: deque[str] = deque(maxlen=100)
+        self.setFormatter(logging.Formatter("%(levelname)s %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        """Adiciona ao buffer somente mensagens da operação atual."""
+        if record.thread == self.thread_id:
+            self.mensagens.append(self.format(record)[-2000:])
+
+    def texto(self) -> str:
+        """Copia o fim do registro enquanto o pipeline pode estar escrevendo."""
+        self.acquire()
+        try:
+            return "\n".join(self.mensagens)[-16000:]
+        finally:
+            self.release()
 
 
 class Execucao:
-    """Executa uma tarefa por vez e mantém o último relatório durante a sessão do servidor.
-
-    Controlador compartilhado entre as abas para coordenar o subprocesso e os arquivos
-    temporários de resultado e log. O bloqueio serializa mudanças de estado do controlador.
-    """
+    """Executa uma tarefa por vez e conserva o último resultado no servidor local."""
 
     def __init__(self) -> None:
-        """Cria a pasta temporária e o bloqueio compartilhado pelo servidor.
-
-        Começa sem subprocesso ativo e sem marca de cancelamento.
-
-        Returns:
-            None. A pasta temporária e o bloqueio ficam associados à instância.
-        """
+        """Inicializa o estado compartilhado entre as abas."""
         self.lock = Lock()
-        self.pasta = tempfile.TemporaryDirectory(prefix="qd-painel-")
-        self.raiz = Path(self.pasta.name)
-        self.processo: subprocess.Popen[bytes] | None = None
         self.titulo = ""
-        self.cancelada = False
+        self.situacao: Situacao | None = None
+        self.cancelamento = Event()
+        self.resumo: Registro = {}
+        self.log: _LogExecucao | None = None
 
-    def iniciar(self, titulo: str, argumentos: list[str], manifesto: bytes | None = None) -> None:
-        """Inicia a CLI sem shell, com a mesma configuração usada no terminal.
-
-        Uma tentativa concorrente levanta ValueError. Falhas ao abrir arquivos ou iniciar o
-        processo propagam OSError.
-
-        Args:
-            titulo: Rótulo exibido enquanto a tarefa é acompanhada.
-            argumentos: Subcomando e opções da CLI, em uma lista sem interpolação de shell.
-            manifesto: Bytes opcionais do manifesto JSON, gravados na pasta da tarefa.
-
-        Returns:
-            None. Inicia um subprocesso e redireciona suas saídas padrão e de erro.
-        """
+    def iniciar(self, titulo: str, tarefa: TarefaPainel) -> None:
+        """Inicia uma função em segundo plano e rejeita uma execução concorrente."""
         with self.lock:
-            if self.processo and self.processo.poll() is None:
+            if self.titulo and self.situacao is None:
                 raise ValueError("Já existe uma tarefa em execução.")
-            if manifesto is not None:
-                path = self.raiz / "manifesto.json"
-                path.write_bytes(manifesto)
-                argumentos = [*argumentos, "--manifesto", str(path)]
-            python = PIPELINE_PYTHON if PIPELINE_PYTHON.is_file() else sys.executable
-            with (
-                (self.raiz / "resultado").open("wb") as saida,
-                (self.raiz / "log").open("wb") as log,
-            ):
-                self.processo = subprocess.Popen(
-                    [str(python), "-E", "-u", "-m", "querido_diario", *argumentos],
-                    cwd=ROOT,
-                    stdout=saida,
-                    stderr=log,
-                    env={**os.environ, "QD_LOG_LEVEL": "INFO", "QD_ORIGEM_EXECUCAO": "streamlit"},
-                )
             self.titulo = titulo
-            self.cancelada = False
+            self.situacao = None
+            self.cancelamento = Event()
+            self.resumo = {}
+            self.log = None
+            worker = Thread(target=self._executar, args=(tarefa,), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                self.situacao = "falhou"
+                raise ValueError("Não foi possível iniciar a tarefa.") from None
+
+    def _executar(self, tarefa: TarefaPainel) -> None:
+        """Executa a função, coleta diagnósticos e publica seu desfecho."""
+        logger = logging.getLogger("querido_diario")
+        log = _LogExecucao()
+        with self.lock:
+            self.log = log
+        logger.addHandler(log)
+        resumo: Registro = {}
+        situacao: Situacao = "falhou"
+        try:
+            pipeline.verificar_cancelamento(self.cancelamento)
+            resumo = dict(tarefa(self.cancelamento))
+            situacao = "com_falhas" if resumo.get("falhas") else "concluida"
+        except KeyboardInterrupt:
+            situacao = "interrompida"
+            logger.warning("Execução interrompida.")
+        except psycopg.Error as exc:
+            logger.error(
+                "Falha no Postgres (%s). Confira a conexão e as permissões.",
+                exc.sqlstate or type(exc).__name__,
+            )
+        except ValueError as exc:
+            logger.error("%s", exc)
+        except Exception as exc:
+            logger.error(
+                "Falha na execução (%s). Confira a configuração dos serviços.",
+                type(exc).__name__,
+            )
+        finally:
+            logger.removeHandler(log)
+            with self.lock:
+                self.resumo = resumo
+                self.situacao = situacao
 
     def cancelar(self) -> None:
-        """Interrompe o processo e deixa os dados já confirmados disponíveis.
-
-        O cancelamento preserva o que o pipeline já confirmou. O estado registra a solicitação
-        quando o sinal foi enviado.
-
-        Returns:
-            None. Sinaliza o processo em andamento, se existir.
-        """
+        """Solicita cancelamento no próximo ponto seguro da tarefa."""
         with self.lock:
-            if self.processo and self.processo.poll() is None:
-                try:
-                    self.processo.terminate()
-                except ProcessLookupError:
-                    return
-                self.cancelada = True
+            if self.titulo and self.situacao is None:
+                self.cancelamento.set()
 
     def estado(self) -> EstadoExecucao | None:
-        """Retorna status, resumo JSON e o fim do log, sem carregar logs grandes.
-
-        Enquanto executa, o código de saída é None. Um resultado que não seja objeto JSON é
-        apresentado como resumo vazio.
-
-        Returns:
-            Tupla com título, código de saída, indicador de cancelamento, resumo e log. None
-            indica que nenhuma tarefa foi iniciada.
-        """
+        """Retorna uma cópia do estado, do resumo e das mensagens recentes."""
         with self.lock:
-            if self.processo is None:
+            if not self.titulo:
                 return None
-            codigo = self.processo.poll()
-            with (self.raiz / "log").open("rb") as log:
-                log.seek(max(0, os.fstat(log.fileno()).st_size - 16000))
-                mensagens = log.read().decode("utf-8", errors="replace")
-            resumo: Registro = {}
-            if codigo is not None:
-                bruto = (self.raiz / "resultado").read_text(encoding="utf-8", errors="replace")
-                try:
-                    dados = json.loads(bruto)
-                    if isinstance(dados, dict):
-                        resumo = dados
-                except ValueError:
-                    pass
-            return self.titulo, codigo, self.cancelada, resumo, mensagens
+            return (
+                self.titulo,
+                self.situacao,
+                self.cancelamento.is_set(),
+                self.resumo.copy(),
+                self.log.texto() if self.log else "",
+            )
+
+
+def _com_banco(tarefa: Callable[[Conexao], Mapping[str, object]]) -> Mapping[str, object]:
+    """Abre e fecha uma conexão no próprio contexto de execução da tarefa."""
+    dsn = os.getenv("DATABASE_URL")
+    if not dsn:
+        raise ValueError("Configure DATABASE_URL para acessar o Neon.")
+    with banco.conectar(dsn) as db:
+        return tarefa(db)
 
 
 @st.cache_resource
@@ -153,6 +160,7 @@ def executor() -> Execucao:
     Returns:
         A instância de Execucao mantida pelo cache do Streamlit.
     """
+    logging.getLogger("querido_diario").setLevel(logging.INFO)
     return Execucao()
 
 
@@ -176,39 +184,17 @@ def codigos(entrada: str, obrigatorio: bool) -> list[str]:
     return itens
 
 
-def datas(inicio: date | None, fim: date | None) -> list[str]:
-    """Converte datas opcionais para argumentos e valida a ordem do período.
-
-    Os extremos são inclusivos. Um intervalo invertido levanta ValueError.
-
-    Args:
-        inicio: Limite inferior opcional do recorte.
-        fim: Limite superior opcional do recorte.
-
-    Returns:
-        Lista de argumentos da CLI, com as datas fornecidas em ISO.
-    """
-    if inicio and fim and inicio > fim:
-        raise ValueError("A data inicial deve ser anterior ou igual à final.")
-    return [
-        item
-        for nome, valor in (("--inicio", inicio), ("--fim", fim))
-        if valor
-        for item in (nome, valor.isoformat())
-    ]
-
-
 def coleta(painel: Execucao, em_execucao: bool) -> None:
     """Oferece coleta por municípios e datas ou por manifesto JSON.
 
     A coleta usa recorte ou manifesto. A verificação de cobertura passa pela fonte pública.
 
     Args:
-        painel: Controlador que dispara o subcomando e guarda seu estado.
+        painel: Controlador que dispara a operação e guarda seu estado.
         em_execucao: Indica se já existe uma operação em andamento.
 
     Returns:
-        None. Renderiza o formulário e encaminha ações autorizadas à CLI.
+        None. Renderiza o formulário e encaminha as ações ao pipeline.
     """
     origem = st.radio("Origem", ["Municípios e período", "Manifesto JSON"], horizontal=True)
     hoje = datetime.now(DATE_ZONE).date()
@@ -247,34 +233,49 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
         )
     if verificar:
         try:
-            argumentos = ["cobertura", *datas(inicio, fim)]
-            for codigo in codigos(" ".join([*capitais, municipios]), True):
-                argumentos.extend(["--municipio", codigo])
-            painel.iniciar("Cobertura no Querido Diário", argumentos)
+            pipeline.validar_periodo(inicio, fim)
+            municipios_cobertura = codigos(" ".join([*capitais, municipios]), True)
+            painel.iniciar(
+                "Cobertura no Querido Diário",
+                lambda cancelar: pipeline.cobertura(
+                    municipios_cobertura, inicio, fim, cancelamento=cancelar
+                ),
+            )
         except (ValueError, OSError) as exc:
             st.error(str(exc))
         else:
             st.rerun()
     if iniciar:
         try:
-            argumentos = ["sync"]
-            if not storage:
-                argumentos.append("--sem-storage")
-            if docling:
-                argumentos.append("--docling")
             manifesto = None
+            selecionados: list[str] = []
+            inicio_coleta: date | None = None
+            fim_coleta: date | None = None
             if origem == "Municípios e período":
-                for codigo in codigos(" ".join([*capitais, municipios]), True):
-                    argumentos.extend(["--municipio", codigo])
-                argumentos.extend(datas(inicio, fim))
+                selecionados = codigos(" ".join([*capitais, municipios]), True)
+                pipeline.validar_periodo(inicio, fim)
+                inicio_coleta, fim_coleta = inicio, fim
             else:
                 if arquivo is None or arquivo.size > MAX_MANIFEST:
                     raise ValueError("Selecione um manifesto JSON de até 5 MB.")
                 manifesto = arquivo.getvalue()
-                dados = json.loads(manifesto)
-                if not isinstance(dados, dict) or not isinstance(dados.get("gazettes"), list):
-                    raise ValueError("O manifesto precisa ter uma lista no campo gazettes.")
-            painel.iniciar("Coleta de edições", argumentos, manifesto)
+                ler_manifesto(manifesto)
+            painel.iniciar(
+                "Coleta de edições",
+                lambda cancelar: _com_banco(
+                    lambda db: pipeline.coletar(
+                        db,
+                        municipios=selecionados,
+                        manifesto=manifesto,
+                        inicio=inicio_coleta,
+                        fim=fim_coleta,
+                        sem_storage=not storage,
+                        docling=docling,
+                        origem="streamlit",
+                        cancelamento=cancelar,
+                    )
+                ),
+            )
         except (ValueError, OSError) as exc:
             st.error(str(exc))
         else:
@@ -284,10 +285,10 @@ def coleta(painel: Execucao, em_execucao: bool) -> None:
 def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
     """Permite reenviar os PDFs locais pendentes sem consultar a API de listagem.
 
-    O recorte é opcional. A CLI lê o acervo local e registra o resultado da tentativa.
+    O recorte é opcional. O pipeline lê o acervo local e registra o resultado da tentativa.
 
     Args:
-        painel: Controlador que dispara o subcomando de envio.
+        painel: Controlador que dispara a operação de envio.
         em_execucao: Indica se os botões devem ficar desabilitados.
 
     Returns:
@@ -310,10 +311,21 @@ def enviar_pdfs(painel: Execucao, em_execucao: bool) -> None:
             municipios = codigos(municipio, False)
             if len(municipios) > 1:
                 raise ValueError("Informe um único código IBGE para filtrar o envio.")
-            argumentos = ["enviar-pdfs", "--maximo", str(maximo), *datas(inicio, fim)]
-            if municipios:
-                argumentos.extend(["--municipio", municipios[0]])
-            painel.iniciar("Envio de PDFs", argumentos)
+            pipeline.validar_periodo(inicio, fim)
+            painel.iniciar(
+                "Envio de PDFs",
+                lambda cancelar: _com_banco(
+                    lambda db: pipeline.enviar_pdfs(
+                        db,
+                        municipio=municipios[0] if municipios else None,
+                        inicio=inicio,
+                        fim=fim,
+                        maximo=maximo,
+                        origem="streamlit",
+                        cancelamento=cancelar,
+                    )
+                ),
+            )
         except (ValueError, OSError) as exc:
             st.error(str(exc))
         else:
@@ -695,7 +707,7 @@ def interface() -> None:
 
 
 def operacoes() -> None:
-    """Mostra as rotinas operacionais e acompanha a última tarefa da CLI."""
+    """Mostra as rotinas operacionais e acompanha a última tarefa."""
     aba_coleta, aba_envio, aba_historico = st.tabs(
         [
             "📥 Coletar edições",
@@ -716,7 +728,7 @@ def operacoes() -> None:
         estado periodicamente.
 
         Returns:
-            None. Renderiza o formulário da aba operacional e o estado atual da CLI.
+            None. Renderiza o formulário da aba operacional e o estado atual da tarefa.
         """
         estado_atual = painel.estado()
         executando = bool(estado_atual and estado_atual[1] is None)
@@ -733,9 +745,10 @@ def operacoes() -> None:
                 consultar = st.form_submit_button("Consultar histórico", disabled=executando)
             if consultar:
                 try:
+                    identificador = UUID(alvo.strip()) if alvo.strip() else None
                     painel.iniciar(
                         "Histórico de execuções",
-                        ["historico", *(["--id", alvo.strip()] if alvo.strip() else [])],
+                        lambda _: _com_banco(lambda db: historico.consultar(db, identificador)),
                     )
                 except (OSError, ValueError) as exc:
                     st.error(str(exc))
@@ -745,19 +758,19 @@ def operacoes() -> None:
             enviar_pdfs(painel, executando)
         if not estado_atual:
             return
-        titulo, codigo, cancelada, resumo, log = estado_atual
+        titulo, situacao, cancelada, resumo, log = estado_atual
         st.divider()
         st.subheader(titulo)
-        if codigo is None:
+        if situacao is None:
             st.info("Em andamento…" if not cancelada else "Interrompendo…")
             if st.button("Interromper execução", disabled=cancelada):
                 painel.cancelar()
                 st.rerun()
-        elif cancelada:
+        elif situacao == "interrompida":
             st.warning("Execução interrompida. Os dados já confirmados foram preservados.")
-        elif codigo == 0:
+        elif situacao == "concluida":
             st.success("Execução concluída.")
-        elif resumo:
+        elif situacao == "com_falhas":
             st.warning("Execução concluída com falhas. Consulte o registro abaixo.")
         else:
             st.error("A execução falhou antes de gerar um resumo.")
@@ -804,7 +817,7 @@ def operacoes() -> None:
                 coluna.metric(label, resumo[chave])
             with st.expander("Resumo completo"):
                 st.json(resumo)
-        with st.expander("Registro da execução", expanded=executando or bool(codigo)):
+        with st.expander("Registro da execução", expanded=situacao != "concluida"):
             if log:
                 st.code(log, language=None)
             else:

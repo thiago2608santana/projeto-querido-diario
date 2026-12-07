@@ -9,14 +9,15 @@ import unittest
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock, Mock, patch
 
 import httpx
 import psycopg
 
 from querido_diario import historico
-from querido_diario.__main__ import _processar
 from querido_diario.fonte import DEFAULT_API, Fonte
+from querido_diario.operacoes import _processar, coletar
 from querido_diario.tipos import ResumoColeta
 
 
@@ -125,15 +126,35 @@ class HistoricoTest(unittest.TestCase):
         self.assertNotIn("mensagem privada da conexão", mensagens)
 
     def test_interrupcao_encerra_a_execucao(self) -> None:
-        """Preserva a interrupção e marca o estado da operação.
-
-        A coleta e o registro de eventos são simulados.
-
-        Returns:
-            None. As asserções sinalizam divergências no comportamento descrito.
-        """
+        """Interrompe a listagem sem repetir o HTTP e finaliza o histórico."""
         db = Mock()
-        resumo: ResumoColeta = {"edicoes": 0, "pdfs": 0, "textos": 0, "falhas": 0}
-        with self.assertRaises(KeyboardInterrupt), historico.registrar(db, "sync", {}, resumo):
-            raise KeyboardInterrupt
+        cancelamento = Event()
+
+        def responder(request: httpx.Request) -> httpx.Response:
+            """Solicita a interrupção durante a primeira chamada simulada."""
+            cancelamento.set()
+            return httpx.Response(503)
+
+        dia = date(2026, 11, 26)
+        transporte = Mock(side_effect=responder)
+        cliente = httpx.Client(transport=httpx.MockTransport(transporte))
+        with (
+            tempfile.TemporaryDirectory() as pasta,
+            patch("querido_diario.operacoes.raiz_acervo", return_value=Path(pasta)),
+            patch("querido_diario.operacoes.httpx.Client", return_value=cliente),
+            patch("querido_diario.operacoes.intervalo_api", return_value=0),
+            patch("querido_diario.banco.iniciar"),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            coletar(
+                db,
+                municipios=["3550308"],
+                inicio=dia,
+                fim=dia,
+                sem_storage=True,
+                origem="streamlit",
+                cancelamento=cancelamento,
+            )
+        transporte.assert_called_once()
+        self.assertEqual(db.execute.call_args_list[0].args[1][2], "streamlit")
         self.assertEqual(db.execute.call_args.args[1][0], "interrompida")
