@@ -15,6 +15,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import cast
 from urllib.parse import urljoin, urlsplit
 
@@ -153,23 +154,16 @@ def validar_edicao(valor: object) -> EdicaoFonte:
 
 
 def carregar_manifesto(path: Path) -> list[object]:
-    """Lê até 5 MiB de JSON; cada edição é validada separadamente na coleta.
-
-    Rejeita a estrutura inválida antes de preparar o banco ou o storage. A leitura
-    limitada protege também a CLI; o tamanho declarado na interface não é usado
-    como garantia de tamanho do arquivo em disco.
-
-    O limite é aplicado antes da análise do JSON. A validação de edição ocorre
-    individualmente.
-
-    Args:
-        path: Caminho local da resposta JSON salva da fonte.
-
-    Returns:
-        Itens brutos do manifesto, preservando a ordem.
-    """
+    """Lê um manifesto local com limite de 5 MiB."""
     with path.open("rb") as arquivo:
-        bruto = arquivo.read(MAX_MANIFEST + 1)
+        return ler_manifesto(arquivo.read(MAX_MANIFEST + 1))
+
+
+def ler_manifesto(bruto: bytes) -> list[object]:
+    """Valida o JSON de até 5 MiB e devolve os itens brutos em ordem.
+
+    A validação de cada edição ocorre separadamente na coleta.
+    """
     if len(bruto) > MAX_MANIFEST:
         raise ValueError("O manifesto deve ter até 5 MB")
     try:
@@ -203,6 +197,7 @@ class Fonte:
         interval: float,
         extra_hosts: Iterable[str] = (),
         ao_repetir: Callable[[str, str], None] | None = None,
+        cancelamento: Event | None = None,
     ) -> None:
         """Valida a origem HTTPS e recebe um cliente cuja vida útil é do chamador.
 
@@ -214,6 +209,7 @@ class Fonte:
             interval: Intervalo mínimo entre requisições em segundos.
             extra_hosts: Hosts adicionais autorizados para arquivos.
             ao_repetir: Callback opcional de registro antes de uma nova tentativa.
+            cancelamento: Sinal verificado entre requisições e durante a espera de retentativa.
 
         Returns:
             None. Inicializa a origem, os limites e o estado do cliente.
@@ -225,6 +221,7 @@ class Fonte:
         if urlsplit(base).query or urlsplit(base).fragment:
             raise ValueError("A origem da API não deve conter parâmetros ou fragmentos")
         self.ao_repetir = ao_repetir
+        self.cancelamento = cancelamento
         self.client = client
         self.base = base.rstrip("/")
         self.interval = interval
@@ -289,6 +286,8 @@ class Fonte:
             ValueError: URL ou conteúdo rejeitado; não é repetido automaticamente.
         """
         for attempt in range(4):
+            if self.cancelamento is not None and self.cancelamento.is_set():
+                raise KeyboardInterrupt
             delay = 2**attempt
             try:
                 with_response = self._send(url, hosts)
@@ -311,7 +310,10 @@ class Fonte:
             if self.ao_repetir:
                 self.ao_repetir(etapa, f"{contexto} {motivo}, tentativa {attempt + 1}".strip())
             LOG.warning("Falha transitória (%s). Nova tentativa em %ss.", motivo, delay)
-            time.sleep(delay)
+            if self.cancelamento is None:
+                time.sleep(delay)
+            elif self.cancelamento.wait(delay):
+                raise KeyboardInterrupt
         raise RuntimeError("Tentativas HTTP esgotadas")
 
     def _pagina(self, params: dict[str, str | int], *, contexto: str) -> tuple[list[Registro], int]:
