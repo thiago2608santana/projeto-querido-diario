@@ -1,5 +1,6 @@
 """Persiste as interações do painel por uma conexão independente do agente."""
 
+import json
 import os
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -10,7 +11,7 @@ from uuid import UUID, uuid4
 from psycopg.types.json import Jsonb
 
 from . import banco
-from .tipos import Conexao
+from .tipos import Conexao, Recorte
 
 SCHEMA = Path(__file__).with_name("schema_historico_agente.sql")
 
@@ -22,12 +23,14 @@ class InteracaoAgente:
     pergunta: str
     modelo: str
     criada_em: datetime
-    modo: Literal["predefinido", "text_to_sql"]
+    modo: Literal["predefinido", "text_to_sql", "conteudo"]
     id: UUID = field(default_factory=uuid4)
     sql_proposto: str | None = None
     sql_executados: list[str] = field(default_factory=list)
     resposta: str | None = None
     status: Literal["pendente", "respondida", "recusada", "falhou"] = "pendente"
+    recorte: Recorte | None = None
+    trechos_citados: list[str] = field(default_factory=list)
 
     def registrar_proposta(self, sql: str) -> None:
         """Guarda o SQL gerado pelo modelo antes da validação local."""
@@ -42,6 +45,11 @@ def criar_tabela(db: Conexao) -> None:
     """
     with db.transaction():
         db.execute(SCHEMA.read_text(encoding="utf-8"), prepare=False)
+
+
+def _serializar_recorte(recorte: Recorte) -> str:
+    """Converte datas em ISO para preservar o recorte no histórico."""
+    return json.dumps(recorte, default=str)
 
 
 def salvar_interacao(interacao: InteracaoAgente) -> None:
@@ -61,11 +69,13 @@ def salvar_interacao(interacao: InteracaoAgente) -> None:
         db.execute(
             """
             INSERT INTO observabilidade.interacoes_agente AS historico
-                (id, criada_em, modo, pergunta, modelo, sql_proposto, sql_executados, resposta, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                (id, criada_em, modo, pergunta, modelo, sql_proposto, sql_executados,
+                 resposta, status, recorte, trechos_citados)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE SET sql_proposto = EXCLUDED.sql_proposto,
                 sql_executados = EXCLUDED.sql_executados, resposta = EXCLUDED.resposta,
-                status = EXCLUDED.status
+                status = EXCLUDED.status, recorte = EXCLUDED.recorte,
+                trechos_citados = EXCLUDED.trechos_citados
             WHERE historico.status = 'pendente'
             """,
             (
@@ -78,5 +88,9 @@ def salvar_interacao(interacao: InteracaoAgente) -> None:
                 Jsonb(interacao.sql_executados),
                 interacao.resposta,
                 interacao.status,
+                Jsonb(interacao.recorte, dumps=_serializar_recorte)
+                if interacao.recorte is not None
+                else None,
+                Jsonb(interacao.trechos_citados),
             ),
         )

@@ -6,8 +6,8 @@ citações. O **Neon** guarda metadados e trechos pesquisáveis. Os arquivos fic
 no **acervo local**. Quando configurado, o **Neon Object Storage** também
 recebe uma cópia dos PDFs. O **Pinecone** guarda vetores associados aos trechos.
 No painel Streamlit, a aba **Pergunte aos diários** responde perguntas sobre
-o catálogo de edições no Neon com ferramentas predefinidas e text-to-SQL
-com revisão humana.
+o catálogo de edições no Neon e sobre o texto publicado, com citações
+às edições de origem.
 
 ## Arquitetura
 
@@ -100,7 +100,7 @@ Abra o endereço local indicado no terminal (normalmente
 
 O painel abre em **Diários Neon**, com uma apresentação do projeto e a seção
 **Sobre o acervo** acima das abas. Use **Pergunte aos diários** para conversar
-sobre o catálogo. A aba **Operações** reúne **Coletar edições**, **Enviar PDFs
+sobre o catálogo ou o conteúdo publicado. A aba **Operações** reúne **Coletar edições**, **Enviar PDFs
 pendentes** e **Histórico**. Os ícones de ajuda ao lado dos campos explicam
 como preenchê-los.
 
@@ -137,7 +137,8 @@ a aba localmente com `QD_HABILITAR_OPERACOES=false` no `.env`.
   acesso de leitura ao Postgres, e o download exige leitura no Object Storage.
 - **Pergunte aos diários** conta, lista e localiza edições. Use **Explorar com SQL**
   para combinar filtros e agregações em uma consulta revisada antes da execução.
-  Veja a [configuração e o fluxo da conversa](#pergunte-aos-diários).
+  Use **Conteúdo dos diários** para pesquisar o que foi publicado e conferir
+  as fontes. Veja a [configuração e o fluxo da conversa](#pergunte-aos-diários).
 - **Enviar PDFs pendentes** copia os PDFs já coletados ao bucket, com filtros
   opcionais de município e datas.
 - O painel mostra o registro durante a execução e o resumo ao final. Use
@@ -175,29 +176,44 @@ andamento pode precisar concluir ou atingir o timeout antes da interrupção.
 
 ## Pergunte aos diários
 
-Use a aba para perguntas sobre as edições cadastradas em `querido_diario.edicoes`.
+Use a aba para consultar o catálogo de edições ou perguntar sobre o texto publicado.
 
 | Botão | Quando usar | Exemplo |
 | --- | --- | --- |
 | **Perguntar** | Contar, listar ou localizar edições e municípios com operações predefinidas | “Quantos municípios diferentes existem no acervo?” |
 | **Explorar com SQL** | Combinar filtros, agrupamentos e agregações em uma consulta nova | “Em quais meses de 2026 Goiânia teve mais edições?” |
+| **Perguntar sobre o conteúdo** | Buscar e citar atos publicados em um município e período | “Quais atos sobre contratação de limpeza foram publicados?” |
 
 As datas são inclusivas nas ferramentas predefinidas. Uma contagem sem período
 cobre todo o histórico do recorte solicitado. A contagem de municípios usa
 códigos IBGE distintos. A listagem de municípios mostra nome e UF em ordem
 alfabética, com até 50 por página. Ao citar uma edição, o agente é instruído
-a incluir o link original. Para pesquisar o conteúdo publicado, use
-[`buscar`](#indexar-e-buscar) ou o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
+a incluir o link original.
+
+Em **Conteúdo dos diários**, selecione uma capital ou informe o código IBGE e
+preencha as duas datas, que são inclusivas. O modelo propõe uma consulta textual
+e até duas alternativas, usadas quando a busca inicial retorna poucos trechos.
+O painel pesquisa `querido_diario.trechos` no PostgreSQL, usando o índice GIN
+em português. Envia até oito trechos integrais à OpenAI para a síntese e
+confere se cada excerto devolvido está no trecho indicado. A resposta mostra
+município, data, número da edição quando disponível e link original. As
+perguntas usam o recorte exibido em cada turno.
+
+Esse modo usa somente a busca lexical para recuperar evidências. Edições sem
+texto indexável ficam fora da busca. O painel distingue busca vazia, evidência
+insuficiente e falha de serviço. Para comparar estratégias de recuperação, use
+o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
 
 ### Configuração do agente
 
 | Variável | Uso |
 | --- | --- |
-| `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` | Credencial e destino da leitura via MCP nos dois caminhos. |
+| `NEON_API_KEY`, `NEON_PROJECT_ID`, `NEON_DATABASE_NAME` | Credencial e destino da leitura via MCP nos modos de catálogo. |
 | `NEON_BRANCH_ID` | Opcional. ID `br-…` para selecionar uma branch específica. |
 | `NEON_ROLE_NAME` | Papel PostgreSQL usado na sessão MCP. Obrigatório em **Explorar com SQL**. |
 | `OPENAI_API_KEY` | Credencial da OpenAI para interpretar perguntas, propor SQL e formular respostas. |
-| `OPENAI_MODEL_NAME` | Modelo dos dois caminhos do Streamlit. O padrão é `gpt-6-luna`. |
+| `OPENAI_MODEL_NAME` | Modelo dos três modos de perguntas no Streamlit. O padrão é `gpt-6-luna`. |
+| `DATABASE_URL` | Conexão direta de leitura para a busca de conteúdo. O papel precisa de `USAGE` em `querido_diario` e `SELECT` em `edicoes` e `trechos`. |
 | `NEON_HISTORICO_DATABASE_URL` | Conexão PostgreSQL direta para gravar o histórico. Se estiver ausente, o painel usa `DATABASE_URL`. |
 
 Para **Explorar com SQL**, configure um papel dedicado com `USAGE` no esquema,
@@ -216,12 +232,13 @@ uma única vez. O painel mostra até 50 linhas e a resposta em português.
 
 O painel grava uma linha por pergunta em `observabilidade.interacoes_agente`.
 Registra pergunta, modo, modelo, data, SQL proposto, SQLs enviados ao MCP,
-resposta e estado. No modo exploratório, a linha fica pendente até aprovação,
+resposta e estado. No modo de conteúdo, registra também o recorte e os IDs
+dos trechos citados. No modo exploratório, a linha fica pendente até aprovação,
 cancelamento ou falha. **Nova conversa** limpa a sessão, registra a recusa
 da proposta em aberto e preserva as interações já gravadas.
 [Dicionário de dados](docs/dicionario-de-dados.md#observabilidadeinteracoes_agente)
 
-Para preparar a tabela em outro banco, execute
+Para criar ou atualizar a tabela no banco configurado para o histórico, execute
 [schema_historico_agente.sql](querido_diario/schema_historico_agente.sql) com
 um papel de administração. Para o escritor dedicado, conceda `USAGE` no
 esquema `observabilidade` e `SELECT`, `INSERT` e `UPDATE` na tabela de
@@ -245,8 +262,17 @@ sequenceDiagram
     participant M as Neon MCP
     participant N as Neon Postgres
     participant H as Histórico do agente
-    P->>A: Pergunta, contexto recente e data de referência
-    alt Explorar com SQL
+    alt Perguntar sobre o conteúdo
+        P->>A: Pergunta, município e período
+        A->>O: Gerar termos e até duas alternativas
+        A->>N: Buscar e recuperar trechos no recorte
+        N-->>A: Trechos integrais e metadados de origem
+        opt Há trechos
+            A->>O: Sintetizar com excertos e IDs das fontes
+            O-->>A: Afirmações e excertos para conferência
+        end
+    else Explorar com SQL
+        P->>A: Pergunta, contexto recente e data de referência
         A->>O: Pedir proposta SQL para o catálogo
         O-->>A: SQL proposto
         A-->>P: Mostrar SQL validado
@@ -263,6 +289,7 @@ sequenceDiagram
             P->>P: Registrar recusa na conversa
         end
     else Perguntar
+        P->>A: Pergunta, contexto recente e data de referência
         A->>M: Abrir sessão e descobrir run_sql
         A->>O: Mensagens e ferramentas tipadas
         loop Chamadas de ferramenta quando necessárias

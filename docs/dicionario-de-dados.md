@@ -146,10 +146,12 @@ a linha de uma proposta pendente após aprovação, recusa ou falha.
 | --- | --- | --- | --- |
 | `id` | `uuid` | Não | Identificador da interação, gerado pelo painel. |
 | `criada_em` | `timestamptz` | Não | Instante de envio da pergunta. |
-| `modo` | `text` | Não | `predefinido` ou `text_to_sql`. |
+| `modo` | `text` | Não | `predefinido`, `text_to_sql` ou `conteudo`. |
 | `pergunta` | `text` | Não | Texto enviado pelo usuário naquele turno. |
 | `modelo` | `text` | Não | Identificador do modelo usado na interação. |
 | `sql_proposto` | `text` | Sim | SQL produzido pelo modelo no modo exploratório, antes da validação. |
 | `sql_executados` | `jsonb` | Não | Lista ordenada dos SELECTs encaminhados ao MCP. |
 | `resposta` | `text` | Sim | Resposta ou diagnóstico exibido no painel, quando disponível. |
+| `recorte` | `jsonb` | Sim | Objeto com código IBGE em `municipio` e datas ISO inclusivas em `inicio` e `fim` para buscas de conteúdo. |
+| `trechos_citados` | `jsonb` | Não | Lista ordenada de IDs dos trechos citados na resposta. Preserva a referência histórica caso o texto seja reindexado. |
 | `status` | `text` | Não | `pendente`, `respondida`, `recusada` ou `falhou`. |
