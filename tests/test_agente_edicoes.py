@@ -520,4 +520,5 @@ class HistoricoAgenteTest(unittest.TestCase):
             ),
         )
         self.assertEqual(parametros[6].obj, interacao.sql_executados)
-        self.assertEqual(parametros[7:], ("Há 3 edições.", "respondida"))
+        self.assertEqual(parametros[7:10], ("Há 3 edições.", "respondida", None))
+        self.assertEqual(parametros[10].obj, [])

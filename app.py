@@ -24,10 +24,10 @@ import streamlit as st
 from botocore.exceptions import BotoCoreError, ClientError
 from dotenv import load_dotenv
 
-from querido_diario import banco, historico_agente
+from querido_diario import banco, historico_agente, perguntas_conteudo
 from querido_diario.capitais import CAPITAIS, rotulo_municipio
 from querido_diario.storage import StoragePDF, copia_confirmada
-from querido_diario.tipos import Registro
+from querido_diario.tipos import Recorte, Registro
 from tools import agente_edicoes
 
 type EstadoExecucao = tuple[str, int | None, bool, Registro, str]
@@ -657,6 +657,86 @@ def conversa_edicoes() -> None:
         _concluir_interacao(interacao, conversas, resposta, estado_final)
 
 
+type TurnoConteudo = tuple[str, Recorte, str, list[perguntas_conteudo.EvidenciaCitada], bool]
+
+
+def _exibir_turno_conteudo(turno: TurnoConteudo) -> None:
+    """Mostra a resposta e suas fontes como texto e links provenientes do acervo."""
+    pergunta, recorte, mensagem, citacoes, falhou = turno
+    with st.chat_message("user"):
+        st.text(pergunta)
+        st.caption(
+            f"{rotulo_municipio(recorte['municipio'] or '')} · "
+            f"{recorte['inicio']:%d/%m/%Y} a {recorte['fim']:%d/%m/%Y}"
+        )
+    with st.chat_message("assistant"):
+        if falhou:
+            st.error(mensagem)
+        elif mensagem:
+            st.info(mensagem)
+        for citacao in citacoes:
+            st.text(citacao.afirmacao)
+            with st.expander(f"Fonte · {citacao.edicao}"):
+                st.text(citacao.excerto)
+                st.link_button("Abrir edição original", citacao.url_original)
+
+
+def conversa_conteudo() -> None:
+    """Pesquisa textos do acervo em um recorte explícito e mantém a conversa na sessão."""
+    conversas: list[TurnoConteudo] = st.session_state.setdefault("conversa_conteudo", [])
+    if conversas and st.button("Nova conversa", key="conteudo_nova_conversa"):
+        conversas.clear()
+    for turno in conversas:
+        _exibir_turno_conteudo(turno)
+
+    with st.form("conteudo_pergunta", enter_to_submit=False):
+        pergunta = st.text_area(
+            "Sua pergunta sobre o conteúdo",
+            placeholder="Quais atos sobre contratação de limpeza foram publicados?",
+            max_chars=1500,
+        ).strip()
+        municipio = st.selectbox(
+            "Capital", list(CAPITAIS), index=None, format_func=rotulo_municipio
+        )
+        manual = st.text_input("Outro município (código IBGE)", max_chars=7).strip()
+        esquerda, direita = st.columns(2)
+        inicio = esquerda.date_input("Data inicial", value=None, format="DD/MM/YYYY")
+        fim = direita.date_input("Data final", value=None, format="DD/MM/YYYY")
+        enviar = st.form_submit_button("Perguntar sobre o conteúdo", type="primary")
+    if not enviar:
+        return
+    codigo = manual or municipio
+    if not pergunta or not codigo or not re.fullmatch(r"[0-9]{7}", codigo):
+        st.info("Informe a pergunta e selecione uma capital ou digite um código IBGE válido.")
+        return
+    if inicio is None or fim is None or inicio > fim:
+        st.info("Informe as datas inicial e final em ordem cronológica.")
+        return
+
+    recorte = banco.filtros(codigo, inicio, fim)
+    modelo = agente_edicoes.nome_modelo_edicoes()
+    interacao = historico_agente.InteracaoAgente(
+        pergunta, modelo, datetime.now(DATE_ZONE), "conteudo", recorte=recorte
+    )
+    try:
+        with st.spinner("Pesquisando o conteúdo dos diários…"):
+            mensagem, citacoes = perguntas_conteudo.responder(pergunta, recorte, modelo)
+    except perguntas_conteudo.ErroConteudo as erro:
+        mensagem, citacoes = str(erro), []
+        interacao.status = "falhou"
+    else:
+        interacao.status = "respondida"
+
+    turno = (pergunta, recorte, mensagem, citacoes, interacao.status == "falhou")
+    conversas.append(turno)
+    _exibir_turno_conteudo(turno)
+    interacao.trechos_citados = list(dict.fromkeys(c.trecho_id for c in citacoes))
+    interacao.resposta = mensagem or "\n\n".join(
+        f"{c.afirmacao}\n{c.edicao} · {c.url_original}\n{c.excerto}" for c in citacoes
+    )
+    _salvar_interacao(interacao)
+
+
 def interface() -> None:
     """Apresenta o acervo e renderiza a área selecionada no painel."""
     st.set_page_config(page_title="Querido Diário", page_icon="📄", layout="centered")
@@ -688,7 +768,13 @@ def interface() -> None:
             catalogo()
     elif aba_conversa.open:
         with aba_conversa:
-            conversa_edicoes()
+            modo = st.radio(
+                "Tipo de pergunta", ["Catálogo de edições", "Conteúdo dos diários"], horizontal=True
+            )
+            if modo == "Conteúdo dos diários":
+                conversa_conteudo()
+            else:
+                conversa_edicoes()
     elif abas_operacionais and abas_operacionais[0].open:
         with abas_operacionais[0]:
             operacoes()
