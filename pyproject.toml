@@ -1,7 +1,7 @@
 [project]
 name = "projeto-querido-diario"
 version = "0.1.0"
-description = "Pipeline de documentos do Querido Diário com Neon e Pinecone"
+description = "Pipeline de documentos do Querido Diário com Neon e pgvector"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
@@ -9,11 +9,9 @@ dependencies = [
     "docling",
     "httpx",
     "ipywidgets>=8.1.9",
-    "ollama",
     "openai",
     "openai-agents>=0.26.0",
     "pglast>=8,<9",
-    "pinecone",
     "psycopg[binary]",
     "python-dotenv",
     "sentence-transformers",
@@ -61,5 +59,5 @@ warn_unused_ignores = true
 
 [[tool.mypy.overrides]]
 # Não percorre modelos e dependências de ML dos SDKs opcionais.
-module = ["docling.*", "openai.*", "ollama.*"]
+module = ["docling.*", "openai.*"]
 follow_imports = "skip"

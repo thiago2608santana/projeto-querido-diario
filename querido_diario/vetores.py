@@ -1,19 +1,17 @@
-"""Indexação densa em Pinecone e recuperação de citações no Neon.
+"""Geração de embeddings, indexação e busca de trechos no Neon."""
 
-Recebe textos, consultas e rankings. Gera e valida embeddings, indexa trechos pendentes e
-devolve resultados semânticos ou híbridos com as referências recuperadas no Postgres.
-"""
-
+import json
+import logging
 import math
 import os
-from datetime import date
-from typing import Any
+
+from openai import OpenAI
 
 from . import banco
-from .fonte import sha256
 from .tipos import Conexao, Recorte, Registro
 
-EPOCH = date(1970, 1, 1)
+MODELO = "text-embedding-3-small"
+DIMENSAO = 1536
 BATCH_SIZE = 32
 
 
@@ -35,160 +33,61 @@ def exigir(nome: str) -> str:
 
 
 class BuscaVetorial:
-    """Usa o mesmo provedor, modelo e namespace para gravar e consultar.
-
-    Um perfil identifica o provedor, o modelo, a dimensão e o destino dos vetores. Os métodos
-    transformam textos em embeddings ou recuperam no Postgres as referências dos trechos
-    encontrados.
-    """
+    """Gera embeddings com o mesmo modelo para trechos e consultas."""
 
     def __init__(self) -> None:
-        """Configura os clientes externos e isola o namespace por modelo e dimensão.
-
-        O perfil inclui informações suficientes para separar vetores gerados por configurações
-        diferentes.
-
-        Returns:
-            None. Inicializa a configuração dos clientes de embeddings e Pinecone.
-        """
-        from pinecone import Pinecone
-
-        # Os SDKs OpenAI e Ollama têm interfaces incompatíveis nesta fronteira.
-        self.embed_client: Any
-        self.provider = os.getenv("EMBEDDING_PROVIDER", "openai").strip().lower()
-        if self.provider == "openai":
-            from openai import OpenAI
-
-            self.model = os.getenv("OPENAI_EMBEDDING_MODEL", "text-embedding-3-small")
-            self.embed_client = OpenAI(api_key=exigir("OPENAI_API_KEY"), timeout=45)
-        elif self.provider == "ollama":
-            from ollama import Client
-
-            self.model = exigir("OLLAMA_EMBEDDING_MODEL")
-            self.embed_client = Client(
-                host=os.getenv("OLLAMA_HOST", "http://localhost:11434"), timeout=60
-            )
-        else:
-            raise ValueError("EMBEDDING_PROVIDER deve ser openai ou ollama")
-        self.pc = Pinecone(api_key=exigir("PINECONE_API_KEY"), timeout=45)
-        description = self.pc.describe_index(exigir("PINECONE_INDEX_NAME"))
-        if not description.host:
-            raise ValueError("O Pinecone não retornou o host do índice")
-        self.dim = description.dimension
-        if not self.dim or getattr(description, "vector_type", "dense") != "dense":
-            raise ValueError("Configure um índice denso no Pinecone")
-        nome = os.getenv("PINECONE_NAMESPACE", "querido-diario").strip()
-        identidade = f"{self.provider}:{self.model}:{self.dim}"
-        # Isola espaços vetoriais de modelos diferentes, mesmo com a mesma dimensão.
-        self.namespace = f"{nome}-{sha256(identidade.encode())[:12]}"
-        self.perfil = sha256(f"{description.host}:{self.namespace}:{identidade}".encode())
-        self.index = self.pc.Index(host=description.host)
+        """Configura o cliente a partir da chave de API do ambiente."""
+        self.embed_client = OpenAI(api_key=exigir("OPENAI_API_KEY"), timeout=45)
 
     def embeddings(self, textos: list[str]) -> list[list[float]]:
-        """Gera vetores na ordem dos textos e valida a resposta do provedor.
-
-        Valida formato, dimensões, valores finitos e associação dos resultados antes de
-        retorná-los.
-
-        Args:
-            textos: Textos enviados ao modelo de embeddings configurado.
-
-        Returns:
-            Um vetor por texto, na mesma ordem. Entrada vazia não chama o provedor.
-
-        Raises:
-            ValueError: Quantidade, índices, dimensão ou valores numéricos inválidos.
-            Exception: Erros do SDK são propagados para impedir confirmação do lote.
-        """
+        """Gera e valida um vetor por texto, na ordem de entrada."""
         if not textos:
             return []
-        if self.provider == "openai":
-            result = self.embed_client.embeddings.create(model=self.model, input=textos)
-            itens = sorted(result.data, key=lambda item: item.index)
-            if [item.index for item in itens] != list(range(len(textos))):
-                raise ValueError("O provedor retornou índices de embeddings inconsistentes")
-            valores = [item.embedding for item in itens]
-        else:
-            valores = self.embed_client.embed(
-                model=self.model, input=textos, truncate=False
-            ).embeddings
-        if len(valores) != len(textos) or any(len(v) != self.dim for v in valores):
-            raise ValueError(f"O modelo de embeddings deve produzir vetores de dimensão {self.dim}")
-        if any(not math.isfinite(valor) for vetor in valores for valor in vetor):
-            raise ValueError("O provedor retornou embeddings com valores não finitos")
+        result = self.embed_client.embeddings.create(model=MODELO, input=textos)
+        itens = sorted(result.data, key=lambda item: item.index)
+        if [item.index for item in itens] != list(range(len(textos))):
+            raise ValueError("O provedor retornou índices de embeddings inconsistentes")
+        valores = [item.embedding for item in itens]
+        if any(len(v) != DIMENSAO for v in valores):
+            raise ValueError(f"O modelo deve produzir vetores de dimensão {DIMENSAO}")
+        if any(not any(v) or not all(map(math.isfinite, v)) for v in valores):
+            raise ValueError("O provedor retornou vetor nulo ou com valores não finitos")
         return valores
 
-    def indexar(self, db: Conexao, maximo: int) -> int:
-        """Confirma cada lote depois do upsert. Uma nova execução retoma os pendentes.
+    def indexar(self, db: Conexao, maximo: int | None = None, lote: int = BATCH_SIZE) -> int:
+        """Processa pendências em lotes atômicos e retorna a contagem de novas linhas.
 
-        A confirmação ocorre depois do upsert, permitindo repetir lotes que ficaram pendentes.
-
-        Args:
-            db: Conexão que lê pendentes e grava confirmações.
-            maximo: Máximo de trechos a processar nesta execução.
-
-        Returns:
-            Quantidade de trechos confirmados.
+        Em uma nova execução, a seleção ignora os vetores já confirmados. O teto
+        opcional limita os textos enviados, inclusive se um trecho for removido
+        durante a geração. Use uma conexão dedicada e em autocommit.
         """
-        feitos = 0
-        while feitos < maximo:
-            with banco.exclusivo(db, "vetores:" + self.perfil):
-                lote = banco.pendentes(db, self.perfil, min(BATCH_SIZE, maximo - feitos))
-                if not lote:
+        if not 1 <= lote <= BATCH_SIZE or (maximo is not None and maximo < 1):
+            raise ValueError(f"Use lote de 1 a {BATCH_SIZE} e máximo positivo quando informado")
+        gravados = processados = 0
+        depois = ""
+        while maximo is None or processados < maximo:
+            limite = lote if maximo is None else min(lote, maximo - processados)
+            with banco.exclusivo(db, "embeddings:" + MODELO):
+                pendentes = banco.pendentes(db, MODELO, depois, limite)
+                if not pendentes:
                     break
-                vetores = [
-                    {
-                        "id": row["id"],
-                        "values": valor,
-                        "metadata": {
-                            "municipio_id": row["municipio_id"],
-                            "dia": (row["publicada_em"] - EPOCH).days,
-                        },
-                    }
-                    for row, valor in zip(
-                        lote, self.embeddings([r["texto"] for r in lote]), strict=True
-                    )
-                ]
-                resposta = self.index.upsert(vectors=vetores, namespace=self.namespace)
-                if resposta.upserted_count != len(vetores):
-                    raise RuntimeError("Pinecone não confirmou todos os vetores do lote")
-                banco.confirmar(db, self.perfil, [row["id"] for row in lote])
-                feitos += len(lote)
-        return feitos
+                vetores = self.embeddings([row["texto"] for row in pendentes])
+                gravados += banco.gravar_embeddings(
+                    db,
+                    MODELO,
+                    [(row["id"], json.dumps(v)) for row, v in zip(pendentes, vetores, strict=True)],
+                )
+            depois = pendentes[-1]["id"]
+            processados += len(pendentes)
+            logging.getLogger(__name__).info(
+                "Trechos processados: %d. Embeddings gravados: %d.", processados, gravados
+            )
+        return gravados
 
     def buscar(self, db: Conexao, consulta: str, recorte: Recorte, limite: int) -> list[Registro]:
-        """Filtra no índice e usa o Neon como fonte do texto e dos metadados.
-
-        IDs encontrados no Pinecone podem desaparecer se o trecho correspondente for
-        substituído ou filtrado no banco.
-
-        Args:
-            db: Conexão que recupera os resultados no acervo.
-            consulta: Texto da pergunta ou consulta semântica.
-            recorte: Filtros de município e data.
-            limite: Máximo de resultados desejados.
-
-        Returns:
-            Registros dos trechos recuperados do Neon com pontuação vetorial.
-        """
-        filtro: Registro = {}
-        if recorte["municipio"]:
-            filtro["municipio_id"] = {"$eq": recorte["municipio"]}
-        dias: dict[str, int] = {}
-        for data, operador in ((recorte["inicio"], "$gte"), (recorte["fim"], "$lte")):
-            if data is not None:
-                dias[operador] = (data - EPOCH).days
-        if dias:
-            filtro["dia"] = dias
-        response = self.index.query(
-            namespace=self.namespace,
-            vector=self.embeddings([consulta])[0],
-            top_k=min(limite * 3, 300),
-            include_metadata=False,
-            filter=filtro or None,
-        )
-        rows = banco.recuperar(db, [m.id for m in response.matches], recorte)
-        return [dict(rows[m.id], score=m.score) for m in response.matches if m.id in rows][:limite]
+        """Gera o embedding da consulta e recupera os trechos similares no Neon."""
+        vetor = self.embeddings([consulta])[0]
+        return banco.semantica(db, MODELO, json.dumps(vetor), recorte, limite)
 
 
 def combinar(lexicais: list[Registro], semanticos: list[Registro], limite: int) -> list[Registro]:

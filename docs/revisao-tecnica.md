@@ -30,12 +30,12 @@ mas permite detectar corrupção que a checagem de tamanho não identifica.
   incluindo auxiliares internas, e possuem docstrings em português.
 - `tipos.py` centraliza contratos de entrada, recortes e resultados com `TypedDict`.
 - `Registro` mantém `Any` para linhas heterogêneas SQL/JSON. Clientes dinâmicos
-  de boto3 e o adaptador compartilhado entre OpenAI/Ollama também usam `Any`
+  de boto3 e o adaptador de embeddings também usam `Any`
   de forma explícita; isso não implica verificação estática completa desses SDKs.
 - Ruff verifica imports, erros básicos, anotações e docstrings. A regra de modo
   imperativo em inglês não é aplicada ao texto em português.
 - mypy verifica os dez arquivos de produção, incluindo o painel. A configuração
-  não percorre as dependências dos SDKs de Docling, OpenAI e Ollama.
+  não percorre as dependências dos SDKs de Docling, OpenAI.
 - Um teste com `ast` impede a introdução de funções sem docstring ou sem
   anotações. Ele não comprova a correção semântica dos tipos, papel do mypy.
 
@@ -51,7 +51,7 @@ integridade local, idempotência da coleta, confirmação de uploads, embeddings
 filtros e controlador do painel, além da padronização do código.
 
 As verificações locais não comprovam conectividade, permissões, limites de
-conta ou compatibilidade real dos serviços Neon, S3, Pinecone, OpenAI e Ollama.
+conta ou compatibilidade real dos serviços Neon, S3 e OpenAI.
 A extração real com modelos do Docling também não integra a suíte. Uma
 validação integrada posterior deve usar um banco/bucket de teste e um recorte
 pequeno, acompanhando os custos e as referências persistidas.
@@ -66,10 +66,8 @@ Limitações operacionais que continuam relevantes:
   transações e exigir ajuste dos timeouts do banco.
 - O banco registra uploads confirmados. Uma remoção posterior diretamente no
   bucket não é descoberta automaticamente quando a referência já coincide.
-- Trechos substituídos deixam vetores antigos no Pinecone até manutenção do
-  namespace. A busca descarta IDs ausentes no Neon, podendo retornar menos
-  resultados que o limite solicitado. A exclusão remota deve considerar os
-  perfis e namespaces utilizados antes de ser automatizada.
+- Trechos substituídos removem seus embeddings no Neon pela chave estrangeira.
+  Os novos trechos ficam disponíveis na busca textual enquanto aguardam a carga.
 - A segmentação normaliza espaços e usa caracteres, não tokens nem páginas.
   Para texto integral fiel, utilize o TXT arquivado; para evidência visual,
   consulte o PDF original.

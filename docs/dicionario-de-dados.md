@@ -56,7 +56,7 @@ podem existir sem linhas nesta tabela.
 
 | Coluna | Tipo | Aceita NULL? | Descrição |
 | --- | --- | --- | --- |
-| `id` | `text` | Não | Chave primária. SHA-256 calculado a partir do ID da edição, checksum do texto, versão do recorte e posição do trecho. Também é usado como ID do vetor no Pinecone. |
+| `id` | `text` | Não | Chave primária. SHA-256 calculado a partir do ID da edição, checksum do texto, versão do recorte e posição do trecho. |
 | `edicao_id` | `text` | Não | Chave estrangeira para `edicoes.id`. A exclusão da edição remove seus trechos em cascata. |
 | `ordem` | `integer` | Não | Posição a partir de 1 no texto extraído da edição. Os trechos podem se sobrepor. A posição não é o número da página do PDF nem a numeração dos atos oficiais. |
 | `texto` | `text` | Não | Conteúdo do trecho com espaços normalizados, usado como evidência e entrada para embeddings. |
@@ -67,20 +67,20 @@ pode ser vazio. O DDL não declara `NOT NULL` nessa coluna.
 
 A restrição `UNIQUE (edicao_id, ordem)` garante uma posição por edição.
 
-## `querido_diario.vetores`
+## `querido_diario.trechos_embeddings`
 
-Uma linha por trecho com envio confirmado para um perfil de indexação.
-Os valores numéricos dos embeddings ficam no Pinecone.
+Armazena um embedding por par `(trecho_id, modelo)`. A migração separada
+`schema_embeddings.sql` habilita a extensão `vector` e cria a tabela.
 
 | Coluna | Tipo | Aceita NULL? | Descrição |
 | --- | --- | --- | --- |
-| `perfil` | `text` | Não | SHA-256 que identifica a combinação de host do índice Pinecone, namespace, provedor, modelo e dimensão dos embeddings. |
-| `trecho_id` | `text` | Não | Chave estrangeira para `trechos.id`. A exclusão do trecho remove a confirmação no Postgres em cascata. |
-| `indexado_em` | `timestamptz` | Não | Instante em que a confirmação do envio foi gravada no Postgres. Padrão `now()`. |
+| `trecho_id` | `text` | Não | Chave estrangeira para `trechos.id`; a exclusão do trecho remove o embedding em cascata. |
+| `modelo` | `text` | Não | Modelo usado para gerar o vetor. A carga usa `text-embedding-3-small`. |
+| `embedding` | `vector(1536)` | Não | Vetor usado na busca por distância cosseno. |
+| `indexado_em` | `timestamptz` | Não | Instante da gravação. Padrão `now()`. |
 
-A chave primária é `(perfil, trecho_id)`, permitindo uma confirmação por
-trecho em cada perfil. A exclusão de uma confirmação no Postgres não exclui
-o vetor remoto.
+A tabela legada `querido_diario.vetores` guardava confirmações de envio
+para o Pinecone. A remoção em bancos existentes é manual.
 
 ## Relacionamentos
 

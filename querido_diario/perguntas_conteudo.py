@@ -1,4 +1,4 @@
-"""Responde a perguntas sobre o acervo com busca lexical e citações verificadas."""
+"""Responde a perguntas sobre o acervo com recuperação de trechos e citações verificadas."""
 
 import json
 import logging
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 
 from . import banco
 from .tipos import Conexao, Recorte, Registro
+from .vetores import BuscaVetorial, combinar
 
 LIMITE_TRECHOS = 8
 SEM_EVIDENCIA = (
@@ -57,26 +58,11 @@ class EvidenciaCitada:
     url_original: str
 
 
-def _recuperar(db: Conexao, consultas: ConsultasLexicais, recorte: Recorte) -> list[Registro]:
-    """Recupera textos integrais e testa alternativas quando há poucos candidatos."""
-    ids: dict[str, None] = {}
-    executadas: set[str] = set()
-    for consulta in [consultas.principal, *consultas.alternativas[:2]]:
-        consulta = consulta.strip()
-        if not consulta or len(consulta) > 300 or consulta.casefold() in executadas:
-            continue
-        executadas.add(consulta.casefold())
-        ids.update(
-            dict.fromkeys(
-                r["trecho_id"] for r in banco.lexical(db, consulta, recorte, LIMITE_TRECHOS)
-            )
-        )
-        if len(ids) >= LIMITE_TRECHOS:
-            break
-    integrais = banco.recuperar(db, list(ids), recorte)
+def _selecionar_evidencias(ordenados: list[str], integrais: dict[str, Registro]) -> list[Registro]:
+    """Seleciona até oito textos integrais únicos por edição na ordem do ranking."""
     escolhidos: list[Registro] = []
     textos: set[tuple[str, str]] = set()
-    for trecho_id in ids:
+    for trecho_id in ordenados:
         if trecho_id not in integrais:
             continue
         trecho = integrais[trecho_id]
@@ -84,6 +70,46 @@ def _recuperar(db: Conexao, consultas: ConsultasLexicais, recorte: Recorte) -> l
         if chave not in textos:
             escolhidos.append(trecho)
             textos.add(chave)
+        if len(escolhidos) == LIMITE_TRECHOS:
+            break
+    return escolhidos
+
+
+def _recuperar(
+    db: Conexao, consultas: ConsultasLexicais, recorte: Recorte, pergunta_vetorial: str = ""
+) -> list[Registro]:
+    """Testa alternativas até recuperar oito evidências únicas no mesmo recorte."""
+    semanticos: list[Registro] = []
+    if pergunta_vetorial:
+        try:
+            semanticos = BuscaVetorial().buscar(db, pergunta_vetorial, recorte, LIMITE_TRECHOS)
+        except ValueError:
+            raise ErroConteudo("Falha ao validar o embedding da pergunta.") from None
+
+    lexicais: dict[str, Registro] = {}
+    executadas: set[str] = set()
+    ids_consultados: set[str] = set()
+    integrais: dict[str, Registro] = {}
+    escolhidos: list[Registro] = []
+    for consulta in [consultas.principal, *consultas.alternativas[:2]]:
+        consulta = consulta.strip()
+        chave = consulta.casefold()
+        if 0 < len(consulta) <= 300 and chave not in executadas:
+            executadas.add(chave)
+            resultados = banco.lexical(db, consulta, recorte, LIMITE_TRECHOS)
+            lexicais.update((r["trecho_id"], r) for r in resultados)
+
+        ordenados = list(lexicais)
+        if semanticos:
+            # A deduplicação dos textos integrais define o corte de oito evidências.
+            ranking = combinar(list(lexicais.values()), semanticos, len(lexicais) + len(semanticos))
+            ordenados = [r["trecho_id"] for r in ranking]
+
+        novos = [trecho_id for trecho_id in ordenados if trecho_id not in ids_consultados]
+        if novos:
+            integrais.update(banco.recuperar(db, novos, recorte))
+            ids_consultados.update(novos)
+        escolhidos = _selecionar_evidencias(ordenados, integrais)
         if len(escolhidos) == LIMITE_TRECHOS:
             break
     return escolhidos
@@ -164,7 +190,8 @@ def responder(pergunta: str, recorte: Recorte, modelo: str) -> tuple[str, list[E
             if consultas is None or not 0 < len(consultas.principal.strip()) <= 300:
                 raise ErroConteudo("Não foi possível preparar a busca para esta pergunta.")
             with banco.conectar(dsn) as db:
-                fontes = _recuperar(db, consultas, recorte)
+                usar_vetores = os.getenv("QD_BUSCA_HIBRIDA", "").strip().lower() in {"1", "true"}
+                fontes = _recuperar(db, consultas, recorte, pergunta if usar_vetores else "")
             if not fontes:
                 return SEM_RESULTADOS, []
             sintese = cliente.responses.parse(
@@ -197,7 +224,9 @@ def responder(pergunta: str, recorte: Recorte, modelo: str) -> tuple[str, list[E
                 store=False,
             ).output_parsed
     except psycopg.Error as erro:
-        logging.getLogger(__name__).warning("Falha na busca lexical (SQLSTATE=%s).", erro.sqlstate)
+        logging.getLogger(__name__).warning(
+            "Falha na busca de conteúdo (SQLSTATE=%s).", erro.sqlstate
+        )
         raise ErroConteudo("Falha ao consultar os trechos no PostgreSQL.") from None
     except (OpenAIError, ValidationError) as erro:
         logging.getLogger(__name__).warning(

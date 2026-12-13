@@ -4,7 +4,7 @@ Pipeline em Python 3.13 para guardar edições dos diários oficiais municipais,
 baixar o arquivo original e o TXT quando disponíveis e pesquisar o acervo com
 citações. O **Neon** guarda metadados e trechos pesquisáveis. Os arquivos ficam
 no **acervo local**. Quando configurado, o **Neon Object Storage** também
-recebe uma cópia dos PDFs. O **Pinecone** guarda vetores associados aos trechos.
+recebe uma cópia dos PDFs. O **pgvector** armazena os embeddings dos trechos no Neon.
 No painel Streamlit, a aba **Pergunte aos diários** responde perguntas sobre
 o catálogo de edições no Neon e sobre o texto publicado, com citações
 às edições de origem.
@@ -32,9 +32,8 @@ flowchart TD
     Upload --> Bucket["Neon Object Storage"]
     Upload -->|"Confirmação e eventos"| Neon
     Neon -->|"Trechos pendentes"| Indexar["Indexação"]
-    Indexar -->|"Geração de embeddings"| Embed["OpenAI ou Ollama"]
-    Indexar -->|"Upsert por ID de trecho"| Pinecone["Pinecone"]
-    Indexar -->|"Confirmação após upsert"| Neon
+    Indexar -->|"Geração de embeddings"| Embed["OpenAI"]
+    Indexar -->|"Embeddings por trecho e modelo"| Neon
 ```
 
 ### Busca de trechos
@@ -43,8 +42,7 @@ flowchart TD
 flowchart TD
     Busca["Busca"] -->|"Lexical ou híbrida"| Lexical["Busca textual no Neon"]
     Busca -->|"Semântica ou híbrida"| Embedding["Embedding da consulta"]
-    Embedding --> Pinecone["IDs de trechos no Pinecone"]
-    Pinecone --> Recuperar["Texto e referências no Neon"]
+    Embedding --> Recuperar["Distância cosseno e referências no Neon"]
     Lexical -->|"Lexical"| Resultado["Registros Python"]
     Recuperar -->|"Semântica"| Resultado
     Lexical -->|"Híbrida"| Fusao["Fusão de rankings RRF"]
@@ -78,13 +76,8 @@ Execute os comandos abaixo a partir da raiz do projeto.
    ```
 
    A inicialização pode ser repetida.
-4. Para a busca semântica, crie um índice **denso** no Pinecone e informe
-   `PINECONE_INDEX_NAME` e `PINECONE_API_KEY`. Use métrica cosseno e a dimensão
-   do modelo de embeddings. O padrão é OpenAI `text-embedding-3-small`,
-   com 1536 dimensões. `OPENAI_MODEL_NAME` de chat não é usado para embeddings.
-   Para usar Ollama, escolha `EMBEDDING_PROVIDER=ollama`, configure
-   `OLLAMA_EMBEDDING_MODEL` e deixe o serviço rodando com esse modelo disponível.
-   O índice precisa ter a dimensão correspondente.
+4. Para a busca semântica, configure `OPENAI_API_KEY` e siga
+   [a migração e a carga de embeddings](#indexar-e-buscar).
 
 ## Painel local em Streamlit
 
@@ -192,14 +185,17 @@ a incluir o link original.
 
 Em **Conteúdo dos diários**, selecione uma capital ou informe o código IBGE e
 preencha as duas datas, que são inclusivas. O modelo propõe uma consulta textual
-e até duas alternativas, usadas quando a busca inicial retorna poucos trechos.
+e até duas alternativas, consultadas enquanto houver menos de oito evidências
+disponíveis após deduplicar o texto integral normalizado dentro de cada edição.
 O painel pesquisa `querido_diario.trechos` no PostgreSQL, usando o índice GIN
 em português. Envia até oito trechos integrais à OpenAI para a síntese e
 confere se cada excerto devolvido está no trecho indicado. A resposta mostra
 município, data, número da edição quando disponível e link original. As
 perguntas usam o recorte exibido em cada turno.
 
-Esse modo usa somente a busca lexical para recuperar evidências. Edições sem
+Por padrão, esse modo usa a busca lexical. Com `QD_BUSCA_HIBRIDA=true`,
+combina os candidatos lexicais com os resultados da busca vetorial via RRF e percorre a
+ordem combinada até selecionar oito evidências únicas ou esgotar os candidatos. Edições sem
 texto indexável ficam fora da busca. O painel distingue busca vazia, evidência
 insuficiente e falha de serviço. Para comparar estratégias de recuperação, use
 o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
@@ -214,6 +210,7 @@ o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
 | `OPENAI_API_KEY` | Credencial da OpenAI para interpretar perguntas, propor SQL e formular respostas. |
 | `OPENAI_MODEL_NAME` | Modelo dos três modos de perguntas no Streamlit. O padrão é `gpt-6-luna`. |
 | `DATABASE_URL` | Conexão direta de leitura para a busca de conteúdo. O papel precisa de `USAGE` em `querido_diario` e `SELECT` em `edicoes` e `trechos`. |
+| `QD_BUSCA_HIBRIDA` | Opcional. Use `true` para incluir a busca vetorial no modo de conteúdo após migrar e indexar. |
 | `NEON_HISTORICO_DATABASE_URL` | Conexão PostgreSQL direta para gravar o histórico. Se estiver ausente, o painel usa `DATABASE_URL`. |
 
 Para **Explorar com SQL**, configure um papel dedicado com `USAGE` no esquema,
@@ -265,7 +262,14 @@ sequenceDiagram
     alt Perguntar sobre o conteúdo
         P->>A: Pergunta, município e período
         A->>O: Gerar termos e até duas alternativas
-        A->>N: Buscar e recuperar trechos no recorte
+        A->>N: Buscar candidatos lexicais no recorte
+        opt Busca híbrida habilitada
+            A->>O: Gerar embedding da pergunta
+            O-->>A: Embedding da pergunta
+            A->>N: Buscar candidatos por distância cosseno
+            A->>A: Combinar rankings por RRF
+        end
+        A->>N: Recuperar trechos integrais
         N-->>A: Trechos integrais e metadados de origem
         opt Há trechos
             A->>O: Sintetizar com excertos e IDs das fontes
@@ -438,9 +442,35 @@ em vez de publicar o PDF ou gerar uma URL assinada.
 
 ## Indexar e buscar
 
-```python
-from querido_diario.vetores import BuscaVetorial
+Com o esquema base criado e `DATABASE_URL` apontando para o banco do acervo,
+aplique a migração com um papel autorizado a criar a extensão e a tabela.
 
+```bash
+uv run --locked python -m querido_diario.indexar_embeddings migrar
+uv run --locked python -m querido_diario.indexar_embeddings indexar --lote 32 --maximo 500
+```
+
+Ao validar o piloto, execute `indexar` sem `--maximo` para processar todos
+os pendentes. O papel da carga precisa de leitura e permissão para
+`FOR KEY SHARE` em `trechos` (o PostgreSQL exige `UPDATE` em pelo menos
+uma coluna da tabela) e de `SELECT` e `INSERT` em `trechos_embeddings`.
+Os embeddings são gerados pela OpenAI com `text-embedding-3-small`
+(1536 dimensões) e gravados no Neon por trecho e modelo. Cada lote
+confirmado pode ser ignorado na retomada. O comando pode ser repetido
+após novas coletas. Os textos dos trechos são enviados à API de embeddings.
+
+Se o banco já tiver `querido_diario.vetores`, a tabela legada contém apenas
+confirmações da integração anterior. Depois de atualizar os consumidores
+para esta versão, o administrador pode executar
+`DROP TABLE IF EXISTS querido_diario.vetores;`. Essa remoção é separada da migração.
+
+No Streamlit, defina `QD_BUSCA_HIBRIDA=true` para que **Perguntar sobre o
+conteúdo** use também o embedding da pergunta. O papel de leitura do painel
+precisa de `SELECT` em `querido_diario.trechos_embeddings`. Sem essa variável,
+a busca de conteúdo usa o fluxo lexical. A carga roda pelo comando Python.
+
+
+```python
 with banco.conectar(os.environ["DATABASE_URL"]) as db:
     resultados = operacoes.buscar(
         db, '"merenda escolar" OR alimentação', municipio="3509502",
@@ -449,8 +479,7 @@ with banco.conectar(os.environ["DATABASE_URL"]) as db:
     if resultados:
         edicao = banco.consultar_edicao(db, resultados[0]["edicao_id"])
 
-    # Com Pinecone e o provedor de embeddings configurados:
-    indexados = BuscaVetorial().indexar(db, maximo=500)
+    # Depois de aplicar a migração e gerar embeddings:
     hibridos = operacoes.buscar(
         db, "compra de alimentos para escolas", modo="hibrida", municipio="3509502"
     )
@@ -462,7 +491,7 @@ Para exportar resultados como JSON com datas e IDs em texto, use
 - **Lexical** usa busca textual do Postgres em português com índice GIN.
   Aspas pesquisam uma sequência de palavras e `OR` combina alternativas.
 - **Semântica** gera um embedding da consulta e recupera trechos similares no
-  Pinecone. O texto e as citações vêm do Neon.
+  Neon com distância cosseno. A consulta e os trechos usam o mesmo modelo.
 - **Híbrida** combina as posições das duas buscas com Reciprocal Rank Fusion.
   É útil quando a consulta mistura expressões exatas e conceitos relacionados.
 
@@ -472,15 +501,9 @@ usar a evidência para elaborar respostas e citar `url_original`. O comando
 `banco.consultar_edicao` retorna também o JSON integral da API, incluindo campos que não foram
 mapeados em colunas.
 
-A indexação é uma etapa separada para permitir coleta e busca textual sem gasto
-com embeddings. Ela confirma os lotes no Neon depois do upsert no Pinecone. Se
-a execução cair antes da confirmação, a próxima sobrescreve os mesmos IDs.
-Cada combinação de provedor, modelo e dimensão usa um namespace derivado do
-prefixo configurado. Se apagar ou recriar o índice no Pinecone, use um novo
-`PINECONE_NAMESPACE` para reindexar. Quando o texto muda, o Neon troca os trechos
-e ignora IDs antigos durante a recuperação. Esses vetores antigos podem
-permanecer no Pinecone até a manutenção do namespace. Se usar OpenAI, o comando
-`indexar` envia os trechos e a busca semântica envia a consulta à API de embeddings.
+A busca vetorial inicial calcula as distâncias exatas dentro do recorte.
+Quando a coleta substitui trechos, a chave estrangeira remove seus embeddings
+em cascata.
 
 ## Comparar agentes do Neon
 
@@ -530,8 +553,7 @@ do modelo.
 
 Para usar o acervo, defina `SIMULAR = False` e configure `DATABASE_URL` no
 `.env` para consultar os dados já coletados. Preencha a pergunta e delimite
-o acervo por município e data. Ative `USAR_VETORES` para incluir o Pinecone
-com o perfil de embeddings já indexado. Ative `USAR_LLM` e configure
+o acervo por município e data. Ative `USAR_VETORES` para consultar os embeddings já gravados no Neon. Ative `USAR_LLM` e configure
 `OPENAI_API_KEY` para obter sugestões de busca e respostas estruturadas.
 Essas opções podem gerar cobranças. Com o LLM desligado, preencha suas
 próprias consultas e afirmações nas células indicadas.
@@ -639,7 +661,7 @@ Consulte o [dicionário de dados](docs/dicionario-de-dados.md) para ver todas as
 | --- | --- |
 | `querido_diario.edicoes` | Código IBGE, município, UF, datas, edição, indicador de edição extra, checksums, links, caminhos, formato e metadados da API em JSONB. |
 | `querido_diario.trechos` | Texto em segmentos com sobreposição, posição na edição e índice textual. |
-| `querido_diario.vetores` | Confirmações por trecho e configuração de indexação. |
+| `querido_diario.trechos_embeddings` | Embeddings por trecho e modelo. |
 | `querido_diario.execucoes` e `querido_diario.eventos_execucao` | Histórico de coletas e envios de PDFs. |
 | `querido_diario.referencias_edicao` | IDs alternativos e metadados da origem. |
 | `querido_diario/operacoes.py` | Funções para cobertura, coleta, envio de PDFs e busca de trechos. |
@@ -649,6 +671,7 @@ Consulte o [dicionário de dados](docs/dicionario-de-dados.md) para ver todas as
 | `querido_diario/storage.py` | Upload idempotente de PDFs e confirmação da referência remota. |
 | `querido_diario/historico.py` | Registro e consulta de execuções e eventos operacionais. |
 | `querido_diario/vetores.py` | Embeddings, indexação, recuperação e fusão de resultados. |
+| `querido_diario/indexar_embeddings.py` e `schema_embeddings.sql` | Comando de carga e migração pgvector. |
 | `querido_diario/tipos.py` | Contratos de edições, filtros, resultados e conexão com o banco. |
 | `querido_diario/capitais.py` | Catálogo local das capitais e rótulos para seleção no painel. |
 | `app.py` | Abas Streamlit, execução das tarefas em segundo plano, catálogo e sessão da conversa. |

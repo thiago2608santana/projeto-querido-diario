@@ -49,14 +49,6 @@ CREATE TABLE IF NOT EXISTS querido_diario.trechos (
 CREATE INDEX IF NOT EXISTS qd_trechos_busca
     ON querido_diario.trechos USING gin (busca);
 
--- Só confirma a indexação após a resposta do Pinecone.
-CREATE TABLE IF NOT EXISTS querido_diario.vetores (
-    perfil text NOT NULL,
-    trecho_id text NOT NULL REFERENCES querido_diario.trechos(id) ON DELETE CASCADE,
-    indexado_em timestamptz NOT NULL DEFAULT now(),
-    PRIMARY KEY (perfil, trecho_id)
-);
-
 CREATE TABLE IF NOT EXISTS querido_diario.execucoes (
     id uuid PRIMARY KEY,
     operacao text NOT NULL,
