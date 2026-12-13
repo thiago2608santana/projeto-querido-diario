@@ -185,7 +185,8 @@ a incluir o link original.
 
 Em **Conteúdo dos diários**, selecione uma capital ou informe o código IBGE e
 preencha as duas datas, que são inclusivas. O modelo propõe uma consulta textual
-e até duas alternativas, usadas quando a busca inicial retorna poucos trechos.
+e até duas alternativas, consultadas enquanto houver menos de oito evidências
+disponíveis após deduplicar o texto integral normalizado dentro de cada edição.
 O painel pesquisa `querido_diario.trechos` no PostgreSQL, usando o índice GIN
 em português. Envia até oito trechos integrais à OpenAI para a síntese e
 confere se cada excerto devolvido está no trecho indicado. A resposta mostra
@@ -193,7 +194,8 @@ município, data, número da edição quando disponível e link original. As
 perguntas usam o recorte exibido em cada turno.
 
 Por padrão, esse modo usa a busca lexical. Com `QD_BUSCA_HIBRIDA=true`,
-combina os candidatos lexicais com os resultados da busca vetorial via RRF. Edições sem
+combina os candidatos lexicais com os resultados da busca vetorial via RRF e percorre a
+ordem combinada até selecionar oito evidências únicas ou esgotar os candidatos. Edições sem
 texto indexável ficam fora da busca. O painel distingue busca vazia, evidência
 insuficiente e falha de serviço. Para comparar estratégias de recuperação, use
 o [notebook de RAG](#estudar-rag-adaptativo-no-notebook).
