@@ -6,7 +6,7 @@ controlados e conferem se o cliente mantém a associação entre entrada e vetor
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from querido_diario.vetores import BuscaVetorial
 
@@ -18,17 +18,22 @@ class VetoresTest(unittest.TestCase):
     valores controlados e conferem se o cliente mantém a associação entre entrada e vetor.
     """
 
+    def setUp(self) -> None:
+        """Usa vetores pequenos nos testes da validação."""
+        dimensao = patch("querido_diario.vetores.DIMENSAO", 2)
+        dimensao.start()
+        self.addCleanup(dimensao.stop)
+
     def criar_busca(self) -> BuscaVetorial:
         """Cria apenas o cliente simulado necessário para testar embeddings.
 
         O teste configura o retorno do provedor para verificar a associação de resultados sem
-        Pinecone.
+        acesso ao banco.
 
         Returns:
             BuscaVetorial com cliente de embeddings simulado.
         """
         busca = BuscaVetorial.__new__(BuscaVetorial)
-        busca.provider, busca.model, busca.dim = "openai", "teste", 2
         busca.embed_client = Mock()
         return busca
 

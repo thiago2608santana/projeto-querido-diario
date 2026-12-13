@@ -2,7 +2,7 @@
 
 Recebe conexões Psycopg e parâmetros tipados para ler ou gravar o acervo. As consultas de
 recuperação devolvem registros com referências à edição. As operações de gravação coordenam
-metadados, trechos e confirmações.
+metadados, trechos e embeddings.
 """
 
 from collections.abc import Iterator, Sequence
@@ -93,8 +93,7 @@ def salvar(db: Conexao, registro: Registro, trechos: Sequence[Trecho] | None) ->
         db: Conexão com o esquema já preparado.
         registro: Colunas da edição, incluindo metadados serializáveis em JSONB.
         trechos: Novos trechos ordenados; ``None`` preserva os existentes e uma
-            sequência vazia os remove. A troca elimina confirmações de vetores
-            no Neon por cascata, mas não remove vetores remotos do Pinecone.
+            sequência vazia os remove. A troca elimina os embeddings por cascata.
 
     Returns:
         None. Persiste edição e eventuais mudanças nos trechos.
@@ -226,53 +225,62 @@ def recuperar(db: Conexao, ids: list[str], recorte: Recorte) -> dict[str, Regist
     return {row["trecho_id"]: row for row in rows}
 
 
-def pendentes(db: Conexao, perfil: str, limite: int) -> list[Registro]:
-    """Seleciona trechos que ainda não tiveram upsert confirmado neste perfil.
+def migrar_embeddings(db: Conexao) -> None:
+    """Habilita pgvector e cria a tabela de embeddings em uma transação."""
+    with exclusivo(db, "migrar_embeddings"):
+        schema = SCHEMA.with_name("schema_embeddings.sql")
+        db.execute(schema.read_text(encoding="utf-8"), prepare=False)
 
-    A seleção depende do perfil, portanto o estado de outro modelo não confirma esses trechos.
 
-    Args:
-        db: Conexão de consulta ao acervo.
-        perfil: Identificador do perfil de indexação.
-        limite: Tamanho máximo do lote.
-
-    Returns:
-        Trechos ainda sem confirmação para aquele perfil.
-    """
+def pendentes(db: Conexao, modelo: str, depois: str, limite: int) -> list[Registro]:
+    """Lê o próximo lote de trechos ainda sem embedding para o modelo."""
     return db.execute(
         """
-        SELECT t.id, t.texto, e.municipio_id, e.publicada_em
-        FROM querido_diario.trechos t JOIN querido_diario.edicoes e ON e.id = t.edicao_id
-        WHERE NOT EXISTS (SELECT 1 FROM querido_diario.vetores v
-                          WHERE v.perfil = %s AND v.trecho_id = t.id)
+        SELECT t.id, t.texto
+        FROM querido_diario.trechos t
+        WHERE t.id > %s
+          AND NOT EXISTS (
+              SELECT 1 FROM querido_diario.trechos_embeddings v
+              WHERE v.trecho_id = t.id AND v.modelo = %s
+          )
         ORDER BY t.id LIMIT %s
-    """,
-        (perfil, limite),
+        """,
+        (depois, modelo, limite),
     ).fetchall()
 
 
-def confirmar(db: Conexao, perfil: str, ids: list[str]) -> None:
-    """Registra sucesso sem erro se um trecho tiver sido substituído neste intervalo.
-
-    IDs removidos entre a leitura e a confirmação não bloqueiam o lote.
-
-    Args:
-        db: Conexão que registra as confirmações.
-        perfil: Identificador do perfil de indexação.
-        ids: IDs dos trechos cujo envio externo foi bem-sucedido.
-
-    Returns:
-        None. Persiste as confirmações dos trechos que continuam no banco.
-    """
+def gravar_embeddings(db: Conexao, modelo: str, lote: Sequence[tuple[str, str]]) -> int:
+    """Grava o lote em uma transação e ignora trechos removidos ou já gravados."""
     with db.transaction(), db.cursor() as cursor:
         cursor.executemany(
             """
-            INSERT INTO querido_diario.vetores (perfil, trecho_id)
-            SELECT %s, id FROM querido_diario.trechos WHERE id = %s FOR KEY SHARE
-            ON CONFLICT DO NOTHING
-        """,
-            [(perfil, item) for item in ids],
+            INSERT INTO querido_diario.trechos_embeddings (trecho_id, modelo, embedding)
+            SELECT id, %s, %s::vector
+            FROM querido_diario.trechos WHERE id = %s FOR KEY SHARE
+            ON CONFLICT (trecho_id, modelo) DO NOTHING
+            """,
+            [(modelo, vetor, trecho_id) for trecho_id, vetor in lote],
         )
+        return cursor.rowcount
+
+
+def semantica(
+    db: Conexao, modelo: str, vetor: str, recorte: Recorte, limite: int
+) -> list[Registro]:
+    """Ordena por distância cosseno e devolve os textos integrais com suas referências."""
+    return db.execute(
+        f"""
+        SELECT {REFERENCIA}, t.texto AS evidencia,
+               1 - (v.embedding <=> %(vetor)s::vector) AS score
+        FROM querido_diario.trechos_embeddings v
+        JOIN querido_diario.trechos t ON t.id = v.trecho_id
+        JOIN querido_diario.edicoes e ON e.id = t.edicao_id
+        WHERE v.modelo = %(modelo)s AND ({RECORTE})
+        ORDER BY v.embedding <=> %(vetor)s::vector, t.id
+        LIMIT %(limite)s
+        """,
+        dict(recorte, modelo=modelo, vetor=vetor, limite=limite),
+    ).fetchall()
 
 
 def consultar_edicao(db: Conexao, edicao_id: str) -> Registro | None:

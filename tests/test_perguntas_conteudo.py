@@ -68,6 +68,34 @@ class TestPerguntasConteudo(unittest.TestCase):
         self.assertEqual(citacoes[0].url_original, FONTE["url_original"])
         self.assertEqual(citacoes[0].trecho_id, "t1")
 
+    def test_busca_hibrida_usa_pergunta_original_e_recorte(self) -> None:
+        """Funde os candidatos semânticos com os lexicais antes de recuperar as fontes."""
+        consultas = perguntas_conteudo.ConsultasLexicais(principal="limpeza", alternativas=[])
+        fonte_vetorial = dict(FONTE, trecho_id="t2", evidencia="Serviços de higienização.")
+        with (
+            patch.dict("os.environ", dict(AMBIENTE, QD_BUSCA_HIBRIDA="true"), clear=True),
+            patch.object(perguntas_conteudo, "OpenAI") as openai,
+            patch.object(perguntas_conteudo, "BuscaVetorial") as vetorial,
+            patch.object(banco, "conectar") as conectar,
+            patch.object(banco, "lexical", return_value=[{"trecho_id": "t1"}]),
+            patch.object(
+                banco, "recuperar", return_value={"t1": FONTE, "t2": fonte_vetorial}
+            ) as recuperar,
+        ):
+            vetorial.return_value.buscar.return_value = [fonte_vetorial]
+            parse = openai.return_value.__enter__.return_value.responses.parse
+            parse.side_effect = [
+                SimpleNamespace(output_parsed=consultas),
+                SimpleNamespace(output_parsed=perguntas_conteudo.Sintese(afirmacoes=[])),
+            ]
+            perguntas_conteudo.responder("Quais serviços foram homologados?", RECORTE, "teste")
+        db = conectar.return_value.__enter__.return_value
+        vetorial.return_value.buscar.assert_called_once_with(
+            db, "Quais serviços foram homologados?", RECORTE, perguntas_conteudo.LIMITE_TRECHOS
+        )
+        recuperar.assert_called_once_with(db, ["t1", "t2"], RECORTE)
+        self.assertIn(fonte_vetorial["evidencia"], parse.call_args.kwargs["input"])
+
     def test_distingue_busca_vazia_falha_e_evidencia_insuficiente(self) -> None:
         """Evita síntese sem resultados e mantém separados os desfechos da interação."""
         consultas = perguntas_conteudo.ConsultasLexicais(principal="limpeza", alternativas=[])

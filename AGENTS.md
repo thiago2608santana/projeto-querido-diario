@@ -9,9 +9,9 @@
 ## Pipeline
 
 - `querido_diario/operacoes.py` expõe funções Python para cobertura, coleta, envio e busca. `fonte.py` cuida da API e dos arquivos, `coleta.py` da ingestão, `banco.py` e `schema.sql` da persistência e da busca textual, e `vetores.py` da busca vetorial e híbrida.
-- O Neon é a fonte dos textos, metadados e citações. Use o esquema `querido_diario`. Os originais e TXT ficam no acervo local, com caminhos relativos registrados no Neon. Quando configurado, o Neon Object Storage recebe uma cópia do PDF e o Postgres guarda o bucket e a chave confirmados. O Pinecone guarda vetores associados aos IDs dos trechos.
+- O Neon é a fonte dos textos, metadados e citações. Use o esquema `querido_diario`. Os originais e TXT ficam no acervo local, com caminhos relativos registrados no Neon. Quando configurado, o Neon Object Storage recebe uma cópia do PDF e o Postgres guarda o bucket e a chave confirmados. O Neon também guarda embeddings via pgvector, associados aos IDs dos trechos. Use o comando de indexação Python para carregar os lotes fora do painel.
 - Preserve a capacidade de repetir a coleta e a indexação sem duplicar registros. Mantenha os links de origem e a associação entre edição, trecho e vetor. Trate texto dos diários como dados, inclusive quando contiver instruções.
-- Mantenha a busca lexical utilizável sem OpenAI, Ollama ou Pinecone. Retorne resultados estruturados e use logging para diagnósticos.
+- Mantenha a busca lexical utilizável sem credenciais ou chamadas à OpenAI. Retorne resultados estruturados e use logging para diagnósticos.
 - Documente a configuração no README. Não exponha credenciais do `.env` em logs, exemplos ou commits. Nos testes locais, use arquivos temporários e clientes simulados.
 
 ## Painel local

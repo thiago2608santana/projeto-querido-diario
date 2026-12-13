@@ -1,4 +1,4 @@
-"""Responde a perguntas sobre o acervo com busca lexical e citações verificadas."""
+"""Responde a perguntas sobre o acervo com recuperação de trechos e citações verificadas."""
 
 import json
 import logging
@@ -13,6 +13,7 @@ from pydantic import BaseModel, ValidationError
 
 from . import banco
 from .tipos import Conexao, Recorte, Registro
+from .vetores import BuscaVetorial, combinar
 
 LIMITE_TRECHOS = 8
 SEM_EVIDENCIA = (
@@ -57,7 +58,9 @@ class EvidenciaCitada:
     url_original: str
 
 
-def _recuperar(db: Conexao, consultas: ConsultasLexicais, recorte: Recorte) -> list[Registro]:
+def _recuperar(
+    db: Conexao, consultas: ConsultasLexicais, recorte: Recorte, pergunta_vetorial: str = ""
+) -> list[Registro]:
     """Recupera textos integrais e testa alternativas quando há poucos candidatos."""
     ids: dict[str, None] = {}
     executadas: set[str] = set()
@@ -73,6 +76,15 @@ def _recuperar(db: Conexao, consultas: ConsultasLexicais, recorte: Recorte) -> l
         )
         if len(ids) >= LIMITE_TRECHOS:
             break
+    if pergunta_vetorial:
+        try:
+            semanticos = BuscaVetorial().buscar(db, pergunta_vetorial, recorte, LIMITE_TRECHOS)
+        except ValueError:
+            raise ErroConteudo("Falha ao validar o embedding da pergunta.") from None
+        ranking = combinar(
+            [{"trecho_id": trecho_id} for trecho_id in ids], semanticos, LIMITE_TRECHOS
+        )
+        ids = dict.fromkeys(r["trecho_id"] for r in ranking)
     integrais = banco.recuperar(db, list(ids), recorte)
     escolhidos: list[Registro] = []
     textos: set[tuple[str, str]] = set()
@@ -164,7 +176,8 @@ def responder(pergunta: str, recorte: Recorte, modelo: str) -> tuple[str, list[E
             if consultas is None or not 0 < len(consultas.principal.strip()) <= 300:
                 raise ErroConteudo("Não foi possível preparar a busca para esta pergunta.")
             with banco.conectar(dsn) as db:
-                fontes = _recuperar(db, consultas, recorte)
+                usar_vetores = os.getenv("QD_BUSCA_HIBRIDA", "").strip().lower() in {"1", "true"}
+                fontes = _recuperar(db, consultas, recorte, pergunta if usar_vetores else "")
             if not fontes:
                 return SEM_RESULTADOS, []
             sintese = cliente.responses.parse(
@@ -197,7 +210,9 @@ def responder(pergunta: str, recorte: Recorte, modelo: str) -> tuple[str, list[E
                 store=False,
             ).output_parsed
     except psycopg.Error as erro:
-        logging.getLogger(__name__).warning("Falha na busca lexical (SQLSTATE=%s).", erro.sqlstate)
+        logging.getLogger(__name__).warning(
+            "Falha na busca de conteúdo (SQLSTATE=%s).", erro.sqlstate
+        )
         raise ErroConteudo("Falha ao consultar os trechos no PostgreSQL.") from None
     except (OpenAIError, ValidationError) as erro:
         logging.getLogger(__name__).warning(

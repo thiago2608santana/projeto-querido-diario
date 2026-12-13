@@ -10,7 +10,6 @@ import unittest
 from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import httpx
@@ -163,30 +162,35 @@ class PipelineTest(unittest.TestCase):
             None. As asserções sinalizam divergências no comportamento descrito.
         """
         busca = BuscaVetorial.__new__(BuscaVetorial)
-        busca.perfil, busca.namespace = "perfil-teste", "namespace-teste"
-        busca.index = Mock()
         busca.embeddings = Mock(return_value=[[0.1, 0.2]])
-        lote = [
-            {
-                "id": "trecho1",
-                "texto": "merenda escolar",
-                "municipio_id": "3509502",
-                "publicada_em": date(2026, 8, 24),
-            }
-        ]
-        busca.index.upsert.side_effect = [
-            SimpleNamespace(upserted_count=0),
-            SimpleNamespace(upserted_count=1),
-        ]
+        db = Mock()
+        lote = [{"id": "trecho1", "texto": "merenda escolar"}]
         with (
             patch("querido_diario.banco.exclusivo", return_value=nullcontext()),
-            patch("querido_diario.banco.pendentes", return_value=lote),
-            patch("querido_diario.banco.confirmar") as confirmar,
+            patch("querido_diario.banco.pendentes", return_value=lote) as pendentes,
+            patch(
+                "querido_diario.banco.gravar_embeddings", side_effect=[RuntimeError, 1]
+            ) as gravar,
         ):
             with self.assertRaises(RuntimeError):
-                busca.indexar(None, 1)
-            confirmar.assert_not_called()
-            self.assertEqual(busca.indexar(None, 1), 1)
-            confirmar.assert_called_once_with(None, "perfil-teste", ["trecho1"])
-        primeiro, segundo = busca.index.upsert.call_args_list
-        self.assertEqual(primeiro, segundo)
+                busca.indexar(db, 1)
+            self.assertEqual(busca.indexar(db, 1), 1)
+        self.assertEqual(pendentes.call_args_list[0], pendentes.call_args_list[1])
+        self.assertEqual(gravar.call_args_list[0], gravar.call_args_list[1])
+        gravar.assert_called_with(db, "text-embedding-3-small", [("trecho1", "[0.1, 0.2]")])
+
+    def test_indexacao_respeita_lote_e_teto(self) -> None:
+        """Paginação avança pelo último ID lido e respeita o limite de textos enviados."""
+        busca = BuscaVetorial.__new__(BuscaVetorial)
+        busca.embeddings = Mock(return_value=[[0.1, 0.2]])
+        db = Mock()
+        with (
+            patch("querido_diario.banco.exclusivo", return_value=nullcontext()),
+            patch(
+                "querido_diario.banco.pendentes",
+                side_effect=[[{"id": "a", "texto": "um"}], [{"id": "b", "texto": "dois"}]],
+            ) as pendentes,
+            patch("querido_diario.banco.gravar_embeddings", side_effect=[0, 1]),
+        ):
+            self.assertEqual(busca.indexar(db, maximo=2, lote=1), 1)
+        self.assertEqual([c.args[2:] for c in pendentes.call_args_list], [("", 1), ("a", 1)])
