@@ -166,3 +166,75 @@ class TestPerguntasConteudo(unittest.TestCase):
             self.assertEqual(interacao.recorte, RECORTE)
             self.assertEqual(interacao.trechos_citados, ["t1"])
             self.assertEqual(interacao.status, "respondida")
+
+
+class TestRecuperacaoEvidencias(unittest.TestCase):
+    """Regressões da parada por evidências únicas nos dois modos."""
+
+    def test_completa_contexto_sem_ampliar_recorte(self) -> None:
+        for hibrida in (False, True):
+            for ausentes in (False, True):
+                with self.subTest(hibrida=hibrida, ausentes=ausentes):
+                    db = object()
+                    consultas = perguntas_conteudo.ConsultasLexicais(
+                        principal="limpeza", alternativas=["asseio", "conservação"]
+                    )
+                    ids = [f"t{i:02}" for i in range(12)]
+                    fontes = {
+                        id_: dict(FONTE, trecho_id=id_, evidencia=f"Texto {i // 2 if i < 8 else i}")
+                        for i, id_ in enumerate(ids)
+                        if not ausentes or i >= 4
+                    }
+                    if ausentes:
+                        for id_, fonte in fontes.items():
+                            fonte["evidencia"] = id_
+
+                    def recuperar(conexao, candidatos, recorte):
+                        self.assertIs(conexao, db)
+                        self.assertEqual(recorte, RECORTE)
+                        return {id_: fontes[id_] for id_ in reversed(candidatos) if id_ in fontes}
+
+                    with (
+                        patch.object(banco, "lexical", side_effect=[
+                            [{"trecho_id": id_} for id_ in ids[:8]],
+                            [{"trecho_id": id_} for id_ in ids[8:]],
+                            [],
+                        ]) as lexical,
+                        patch.object(banco, "recuperar", side_effect=recuperar),
+                        patch.object(perguntas_conteudo, "BuscaVetorial") as vetorial,
+                    ):
+                        vetorial.return_value.buscar.return_value = []
+                        resultado = perguntas_conteudo._recuperar(
+                            db, consultas, RECORTE, "pergunta" if hibrida else ""
+                        )
+                    esperados = ids[4:] if ausentes else ids[:8:2] + ids[8:]
+                    self.assertEqual([r["trecho_id"] for r in resultado], esperados)
+                    self.assertEqual(lexical.call_count, 3 if hibrida else 2)
+                    for chamada in lexical.call_args_list:
+                        self.assertEqual(chamada.args[2:], (RECORTE, 8))
+                    if hibrida:
+                        vetorial.return_value.buscar.assert_called_once_with(
+                            db, "pergunta", RECORTE, 8
+                        )
+                    else:
+                        vetorial.assert_not_called()
+
+    def test_para_com_oito_fontes_lexicais_unicas(self) -> None:
+        db = object()
+        consultas = perguntas_conteudo.ConsultasLexicais(
+            principal="limpeza", alternativas=["asseio"]
+        )
+        fontes = {
+            str(i): dict(FONTE, trecho_id=str(i), evidencia=str(i))
+            for i in range(8)
+        }
+        with (
+            patch.object(banco, "lexical", return_value=[
+                {"trecho_id": id_} for id_ in fontes
+            ]) as lexical,
+            patch.object(banco, "recuperar", return_value=fontes) as recuperar,
+        ):
+            resultado = perguntas_conteudo._recuperar(db, consultas, RECORTE)
+        self.assertEqual(resultado, list(fontes.values()))
+        lexical.assert_called_once_with(db, "limpeza", RECORTE, 8)
+        recuperar.assert_called_once_with(db, list(fontes), RECORTE)
