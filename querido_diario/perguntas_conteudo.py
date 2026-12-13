@@ -58,37 +58,11 @@ class EvidenciaCitada:
     url_original: str
 
 
-def _recuperar(
-    db: Conexao, consultas: ConsultasLexicais, recorte: Recorte, pergunta_vetorial: str = ""
-) -> list[Registro]:
-    """Recupera textos integrais e testa alternativas quando há poucos candidatos."""
-    ids: dict[str, None] = {}
-    executadas: set[str] = set()
-    for consulta in [consultas.principal, *consultas.alternativas[:2]]:
-        consulta = consulta.strip()
-        if not consulta or len(consulta) > 300 or consulta.casefold() in executadas:
-            continue
-        executadas.add(consulta.casefold())
-        ids.update(
-            dict.fromkeys(
-                r["trecho_id"] for r in banco.lexical(db, consulta, recorte, LIMITE_TRECHOS)
-            )
-        )
-        if len(ids) >= LIMITE_TRECHOS:
-            break
-    if pergunta_vetorial:
-        try:
-            semanticos = BuscaVetorial().buscar(db, pergunta_vetorial, recorte, LIMITE_TRECHOS)
-        except ValueError:
-            raise ErroConteudo("Falha ao validar o embedding da pergunta.") from None
-        ranking = combinar(
-            [{"trecho_id": trecho_id} for trecho_id in ids], semanticos, LIMITE_TRECHOS
-        )
-        ids = dict.fromkeys(r["trecho_id"] for r in ranking)
-    integrais = banco.recuperar(db, list(ids), recorte)
+def _selecionar_evidencias(ordenados: list[str], integrais: dict[str, Registro]) -> list[Registro]:
+    """Seleciona até oito textos integrais únicos por edição na ordem do ranking."""
     escolhidos: list[Registro] = []
     textos: set[tuple[str, str]] = set()
-    for trecho_id in ids:
+    for trecho_id in ordenados:
         if trecho_id not in integrais:
             continue
         trecho = integrais[trecho_id]
@@ -96,6 +70,46 @@ def _recuperar(
         if chave not in textos:
             escolhidos.append(trecho)
             textos.add(chave)
+        if len(escolhidos) == LIMITE_TRECHOS:
+            break
+    return escolhidos
+
+
+def _recuperar(
+    db: Conexao, consultas: ConsultasLexicais, recorte: Recorte, pergunta_vetorial: str = ""
+) -> list[Registro]:
+    """Testa alternativas até recuperar oito evidências únicas no mesmo recorte."""
+    semanticos: list[Registro] = []
+    if pergunta_vetorial:
+        try:
+            semanticos = BuscaVetorial().buscar(db, pergunta_vetorial, recorte, LIMITE_TRECHOS)
+        except ValueError:
+            raise ErroConteudo("Falha ao validar o embedding da pergunta.") from None
+
+    lexicais: dict[str, Registro] = {}
+    executadas: set[str] = set()
+    ids_consultados: set[str] = set()
+    integrais: dict[str, Registro] = {}
+    escolhidos: list[Registro] = []
+    for consulta in [consultas.principal, *consultas.alternativas[:2]]:
+        consulta = consulta.strip()
+        chave = consulta.casefold()
+        if 0 < len(consulta) <= 300 and chave not in executadas:
+            executadas.add(chave)
+            resultados = banco.lexical(db, consulta, recorte, LIMITE_TRECHOS)
+            lexicais.update((r["trecho_id"], r) for r in resultados)
+
+        ordenados = list(lexicais)
+        if semanticos:
+            # A deduplicação dos textos integrais define o corte de oito evidências.
+            ranking = combinar(list(lexicais.values()), semanticos, len(lexicais) + len(semanticos))
+            ordenados = [r["trecho_id"] for r in ranking]
+
+        novos = [trecho_id for trecho_id in ordenados if trecho_id not in ids_consultados]
+        if novos:
+            integrais.update(banco.recuperar(db, novos, recorte))
+            ids_consultados.update(novos)
+        escolhidos = _selecionar_evidencias(ordenados, integrais)
         if len(escolhidos) == LIMITE_TRECHOS:
             break
     return escolhidos

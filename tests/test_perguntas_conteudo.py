@@ -4,7 +4,7 @@ import unittest
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, call, patch
 
 from psycopg import OperationalError
 from streamlit.testing.v1 import AppTest
@@ -28,6 +28,149 @@ AMBIENTE = {"OPENAI_API_KEY": "teste", "DATABASE_URL": "teste", "OPENAI_MODEL_NA
 
 class TestPerguntasConteudo(unittest.TestCase):
     """Exercita a recuperação, o modelo simulado e a ação real do formulário."""
+
+    def test_busca_lexical_completa_oito_evidencias_depois_de_deduplicar(self) -> None:
+        """Testa a alternativa após IDs ausentes e textos repetidos na consulta principal."""
+        db = MagicMock()
+        consultas = perguntas_conteudo.ConsultasLexicais(
+            principal="limpeza", alternativas=["asseio", "higienização"]
+        )
+        principal = [f"t{i}" for i in range(1, 9)]
+        alternativa = ["t1", "t8", "t9", "t10", "t11"]
+        fontes = {
+            trecho_id: dict(FONTE, trecho_id=trecho_id, evidencia=trecho_id)
+            for trecho_id in [*principal, *alternativa]
+        }
+        fontes["t1"]["evidencia"] = "Texto integral"
+        fontes["t2"]["evidencia"] = "  TEXTO\n integral "
+        fontes["t9"].update(edicao_id="e2", evidencia="Texto integral")
+        del fontes["t8"]
+        with (
+            patch.object(
+                banco,
+                "lexical",
+                side_effect=[
+                    [{"trecho_id": trecho_id} for trecho_id in ids]
+                    for ids in [principal, alternativa]
+                ],
+            ) as lexical,
+            patch.object(
+                banco,
+                "recuperar",
+                side_effect=[
+                    {i: fontes[i] for i in principal if i in fontes},
+                    {i: fontes[i] for i in alternativa[2:]},
+                ],
+            ) as recuperar,
+            patch.object(perguntas_conteudo, "BuscaVetorial") as vetorial,
+        ):
+            evidencias = perguntas_conteudo._recuperar(db, consultas, RECORTE)
+
+        self.assertEqual(
+            [r["trecho_id"] for r in evidencias],
+            ["t1", "t3", "t4", "t5", "t6", "t7", "t9", "t10"],
+        )
+        self.assertEqual(
+            lexical.call_args_list,
+            [
+                call(db, "limpeza", RECORTE, 8),
+                call(db, "asseio", RECORTE, 8),
+            ],
+        )
+        self.assertEqual(
+            recuperar.call_args_list,
+            [
+                call(db, principal, RECORTE),
+                call(db, alternativa[2:], RECORTE),
+            ],
+        )
+        vetorial.assert_not_called()
+
+    def test_busca_hibrida_aproveita_resultados_abaixo_da_oitava_posicao(self) -> None:
+        """Percorre toda a união RRF quando o topo contém textos duplicados."""
+        db = MagicMock()
+        consultas = perguntas_conteudo.ConsultasLexicais(
+            principal="limpeza", alternativas=["asseio"]
+        )
+        lexicais = [f"l{i}" for i in range(1, 9)]
+        semanticos = [f"v{i}" for i in range(1, 9)]
+        fontes = {
+            trecho_id: dict(FONTE, trecho_id=trecho_id, evidencia=trecho_id)
+            for trecho_id in [*lexicais, *semanticos]
+        }
+        fontes["v1"]["evidencia"] = " L1 "
+        with (
+            patch.object(banco, "lexical", return_value=[fontes[i] for i in lexicais]) as lexical,
+            patch.object(perguntas_conteudo, "BuscaVetorial") as vetorial,
+            patch.object(banco, "recuperar", return_value=fontes) as recuperar,
+        ):
+            vetorial.return_value.buscar.return_value = [fontes[i] for i in semanticos]
+            evidencias = perguntas_conteudo._recuperar(db, consultas, RECORTE, "pergunta original")
+
+        self.assertEqual(
+            [r["trecho_id"] for r in evidencias],
+            ["l1", "l2", "v2", "l3", "v3", "l4", "v4", "l5"],
+        )
+        lexical.assert_called_once_with(db, "limpeza", RECORTE, 8)
+        vetorial.return_value.buscar.assert_called_once_with(db, "pergunta original", RECORTE, 8)
+        recuperar.assert_called_once()
+        self.assertEqual(set(recuperar.call_args.args[1]), set(lexicais + semanticos))
+
+    def test_busca_hibrida_refaz_rrf_sem_recuperar_ids_repetidos(self) -> None:
+        """Expande a busca por evidências únicas e promove um ID presente nos dois motores."""
+        db = MagicMock()
+        consultas = perguntas_conteudo.ConsultasLexicais(
+            principal="limpeza", alternativas=["asseio", "higienização"]
+        )
+        principal = [f"t{i}" for i in range(1, 9)]
+        alternativa = ["v1", "t8", "t9", "t10"]
+        fontes = {
+            trecho_id: dict(FONTE, trecho_id=trecho_id, evidencia=trecho_id)
+            for trecho_id in [*principal, *alternativa]
+        }
+        fontes["t2"]["evidencia"] = " T1 "
+        del fontes["t8"]
+        with (
+            patch.object(
+                banco,
+                "lexical",
+                side_effect=[
+                    [{"trecho_id": trecho_id} for trecho_id in ids]
+                    for ids in [principal, alternativa]
+                ],
+            ) as lexical,
+            patch.object(perguntas_conteudo, "BuscaVetorial") as vetorial,
+            patch.object(
+                banco,
+                "recuperar",
+                side_effect=[
+                    {i: fontes[i] for i in [*principal[:7], "v1"]},
+                    {i: fontes[i] for i in alternativa[2:]},
+                ],
+            ) as recuperar,
+        ):
+            vetorial.return_value.buscar.return_value = [fontes["v1"]]
+            evidencias = perguntas_conteudo._recuperar(db, consultas, RECORTE, "pergunta original")
+
+        self.assertEqual(
+            [r["trecho_id"] for r in evidencias],
+            ["v1", "t1", "t3", "t4", "t5", "t6", "t7", "t9"],
+        )
+        self.assertEqual(
+            lexical.call_args_list,
+            [
+                call(db, "limpeza", RECORTE, 8),
+                call(db, "asseio", RECORTE, 8),
+            ],
+        )
+        vetorial.return_value.buscar.assert_called_once_with(db, "pergunta original", RECORTE, 8)
+        self.assertEqual(
+            recuperar.call_args_list,
+            [
+                call(db, ["t1", "v1", *principal[1:]], RECORTE),
+                call(db, alternativa[2:], RECORTE),
+            ],
+        )
 
     def test_busca_alternativa_e_citacao_verificada(self) -> None:
         """Mantém o recorte, usa texto integral e descarta citações inventadas."""
